@@ -4452,7 +4452,8 @@ function deleteSale(id) {
   if (REP_MODE) { flash("الحذف من الإدارة بس — احكي معهم"); return; }
   const s = scoped("sales").find((x) => x.id === id);
   if (!s) return;
-  if (!confirm("متأكد إنك بدك تمسح فاتورة المبيعات هاي؟ ما في رجعة بعد الحذف.")) return;
+  const _cust = s.customerId ? ((scoped("customers").find((c) => c.id === s.customerId) || {}).name || "") : "";
+  if (!confirm(`متأكد إنك بدك تمسح فاتورة المبيعات؟\n\n🧾 ${docNo(s, "sales")}${_cust ? " — " + _cust : ""}\n💵 ${fmt(s.total)} ${currentSettings().currency}\n\n⚠️ ما في رجعة بعد الحذف.`)) return;
   if (s.sourceWarehouseId) {
     // الفاتورة طلعت من مستودع/سيارة: البضاعة بترجع لنفس المستودع، مش للمحل
     const ts = new Date().toISOString();
@@ -4789,7 +4790,8 @@ function startEditPurchase(id) {
 function deletePurchase(id) {
   const p = scoped("purchases").find((x) => x.id === id);
   if (!p) return;
-  if (!confirm("متأكد إنك بدك تمسح فاتورة الشراء هاي؟ ما في رجعة بعد الحذف.")) return;
+  const _sup = p.supplierId ? ((scoped("suppliers").find((x) => x.id === p.supplierId) || {}).name || "") : "";
+  if (!confirm(`متأكد إنك بدك تمسح فاتورة الشراء؟\n\n🧾 ${docNo(p, "purchases")}${_sup ? " — " + _sup : ""}\n💵 ${fmt(p.total)} ${currentSettings().currency}\n\n⚠️ ما في رجعة بعد الحذف.`)) return;
   const restore = {};
   p.items.forEach((it) => { restore[it.productId] = (restore[it.productId] || 0) - it.qty; });
   persistScoped("products", scoped("products").map((pr) => (restore[pr.id] ? { ...pr, stock: pr.stock + restore[pr.id] } : pr)));
