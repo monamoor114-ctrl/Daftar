@@ -121,7 +121,7 @@
     .print-area tr, .print-area .print-row, .print-area .print-card { page-break-inside:avoid; break-inside:avoid; }
     .print-area table { page-break-inside:auto; }
     .print-area thead { display:table-header-group; }
-    html, body { height:auto !important; overflow:visible !important; }
+    html, body { height:auto !important; overflow:visible !important; background:#fff !important; }
   }
 </style>
 </head>
@@ -2849,12 +2849,126 @@ function render() {
     const modalBoxAfter = document.querySelector(".modal-box");
     if (modalBoxAfter) modalBoxAfter.scrollTop = modalScrollTop;
   }
+  try { saveActiveInvoiceDraft(); } catch (e) {}
 }
 function afterRenderHooks() {
   if (state.modal && state.modal.type === "scan" && !state.modal._started) {
     state.modal._started = true;
     startScanner(state.modal.onDetect);
   }
+}
+/* ===== مسودة الفاتورة: نحفظ الفاتورة اللي تحت الشغل تلقائي، عشان لو تسكّرت بالغلط أو انعمل تحديث للصفحة ما تضيع ===== */
+function invoiceDraftKey(kind) { return LS_PREFIX + "draft_" + kind + "_" + (state.activeAccountId || "x"); }
+function saveActiveInvoiceDraft() {
+  try {
+    const m = state.modal && state.modal.type;
+    if (m === "saleCart" && !state.editingSaleId) {
+      const f = state.saleForm || {};
+      const has = (state.cart && state.cart.length) || (f.quickMode && String(f.quickTotal || "").trim()) || f.customerId;
+      if (has) { const { photo, ...fn } = f; localStorage.setItem(invoiceDraftKey("sale"), JSON.stringify({ cart: state.cart || [], saleForm: fn, checkRows: state._checkRows || [], ts: Date.now() })); }
+    } else if (m === "purchaseCart" && !state.editingPurchaseId) {
+      const f = state.purchaseForm || {};
+      const has = (state.pcart && state.pcart.length) || (f.quickMode && String(f.quickTotal || "").trim()) || f.supplierId;
+      if (has) { const { photo, ...fn } = f; localStorage.setItem(invoiceDraftKey("purchase"), JSON.stringify({ pcart: state.pcart || [], purchaseForm: fn, ts: Date.now() })); }
+    }
+  } catch (e) {}
+}
+function getInvoiceDraft(kind) {
+  try {
+    const raw = localStorage.getItem(invoiceDraftKey(kind)); if (!raw) return null;
+    const d = JSON.parse(raw);
+    if (!d || !d.ts || Date.now() - d.ts > 86400000) { localStorage.removeItem(invoiceDraftKey(kind)); return null; }
+    return d;
+  } catch (e) { return null; }
+}
+function clearInvoiceDraft(kind) { try { localStorage.removeItem(invoiceDraftKey(kind)); } catch (e) {} }
+function resumeInvoiceDraft(kind) {
+  const d = getInvoiceDraft(kind); if (!d) { render(); return; }
+  if (kind === "sale") {
+    state.cart = d.cart || [];
+    state.saleForm = Object.assign({ customerId: "", payType: "cash", paidNow: "", quickMode: false, invoiceNo: "", quickTotal: "", photo: null }, d.saleForm || {});
+    state._checkRows = d.checkRows || []; state.editingSaleId = null;
+    state.modal = { type: "saleCart" };
+  } else {
+    state.pcart = d.pcart || [];
+    state.purchaseForm = Object.assign({ supplierId: "", payType: "cash", paidNow: "", quickMode: false, invoiceNo: "", quickTotal: "", photo: null }, d.purchaseForm || {});
+    state.editingPurchaseId = null;
+    state.modal = { type: "purchaseCart" };
+  }
+  render();
+}
+function invoiceDraftBannerHtml() {
+  if (state.modal) return "";
+  const mk = (kind, label) => {
+    const d = getInvoiceDraft(kind); if (!d) return "";
+    return `<div class="card" style="padding:10px 12px;margin:0 0 10px;background:var(--goldLight);border:1.5px solid var(--gold);">
+      <div class="row-sub" style="font-weight:700;color:#5B4B1F;margin-bottom:8px;">📝 عندك فاتورة ${label} ما خلّصتها — رجعناها إلك</div>
+      <div class="row-flex" style="gap:8px;">
+        <button class="btn btn-green flex1" style="padding:9px;" onclick="resumeInvoiceDraft('${kind}')">كمّلها</button>
+        <button class="btn btn-ghost" style="padding:9px 14px;color:var(--stamp);" onclick="if(confirm('متأكد بدك تمسح المسودة؟')){clearInvoiceDraft('${kind}');render();}">احذفها</button>
+      </div>
+    </div>`;
+  };
+  return mk("sale", "بيع") + mk("purchase", "شراء");
+}
+/* ===== سلة المحذوفات: الفاتورة الممسوحة بتنحفظ هون (على الجهاز) وبتقدر ترجّعها خلال 30 يوم ===== */
+function trashKey() { return LS_PREFIX + "trash_" + (state.activeAccountId || "x"); }
+function loadTrash() {
+  try {
+    const raw = localStorage.getItem(trashKey()); const a = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(a)) return [];
+    const cut = Date.now() - 30 * 86400000; const keep = a.filter((t) => (t.deletedAt || 0) > cut);
+    if (keep.length !== a.length) localStorage.setItem(trashKey(), JSON.stringify(keep));
+    return keep;
+  } catch (e) { return []; }
+}
+function saveTrash(a) { try { localStorage.setItem(trashKey(), JSON.stringify(a)); } catch (e) {} }
+function pushToTrash(entry) { const a = loadTrash(); a.unshift(entry); saveTrash(a); }
+function trashCount() { return loadTrash().length; }
+function openTrash() { state.modal = { type: "trash" }; render(); }
+function restoreTrashItem(tid) {
+  const a = loadTrash(); const i = a.findIndex((t) => t._tid === tid); if (i < 0) return;
+  const t = a[i];
+  try {
+    if (t.kind === "sale") {
+      const s = t.record;
+      if (s.sourceWarehouseId) {
+        if (t.compEntryIds && t.compEntryIds.length) persistScoped("warehouseEntries", scoped("warehouseEntries").filter((e) => !t.compEntryIds.includes(e.id)));
+      } else {
+        const ded = {}; (s.items || []).forEach((it) => { ded[it.productId] = (ded[it.productId] || 0) + it.qty; });
+        persistScoped("products", scoped("products").map((p) => (ded[p.id] ? { ...p, stock: p.stock - ded[p.id] } : p)));
+      }
+      (t.linkedManualCash || []).forEach((m) => { if (!scoped("manualCash").some((x) => x.id === m.id)) addScoped("manualCash", m); });
+      persistScoped("sales", [...scoped("sales").filter((x) => x.id !== s.id), s]);
+    } else {
+      const p = t.record;
+      const add = {}; (p.items || []).forEach((it) => { add[it.productId] = (add[it.productId] || 0) + it.qty; });
+      persistScoped("products", scoped("products").map((pr) => (add[pr.id] ? { ...pr, stock: pr.stock + add[pr.id] } : pr)));
+      (t.linkedManualCash || []).forEach((m) => { if (!scoped("manualCash").some((x) => x.id === m.id)) addScoped("manualCash", m); });
+      persistScoped("purchases", [...scoped("purchases").filter((x) => x.id !== p.id), p]);
+    }
+    a.splice(i, 1); saveTrash(a);
+    flash("✅ رجعت الفاتورة");
+  } catch (e) { flash("صار خطأ بالاسترجاع"); }
+  render();
+}
+function deleteTrashItemForever(tid) {
+  if (!confirm("حذف نهائي؟ بعدها ما بتقدر ترجّعها أبداً.")) return;
+  saveTrash(loadTrash().filter((t) => t._tid !== tid)); render();
+}
+function trashModalHtml() {
+  const a = loadTrash();
+  const d2 = (ts) => { const x = new Date(ts); return x.getDate() + "/" + (x.getMonth() + 1) + " " + String(x.getHours()).padStart(2, "0") + ":" + String(x.getMinutes()).padStart(2, "0"); };
+  const cur = esc(currentSettings().currency);
+  return `<div class="modal-title-row"><h3>🗑 سلة المحذوفات</h3><button class="close-x" onclick="closeModal()">✕</button></div>
+    <div class="row-sub" style="margin-bottom:10px;">الفواتير الممسوحة بتضل هون 30 يوم وبتقدر ترجّعها. (محفوظة على هالجهاز)</div>
+    ${a.length === 0 ? `<div class="row-sub" style="text-align:center;padding:20px;color:var(--inkSoft);">ما في فواتير ممسوحة</div>` :
+      `<div class="card" style="padding:4px 0;">` + a.map((t) => `<div class="list-row" style="padding:10px 12px;align-items:center;">
+        <div class="flex1"><div style="font-size:12.5px;font-weight:700;">${t.kind === "sale" ? "🧾 بيع" : "🛒 شراء"} <bdi>${esc(t.docLabel || "")}</bdi>${t.partyName ? " — " + esc(t.partyName) : ""}</div>
+          <div class="mono row-sub">${fmt(t.total || 0)} ${cur} · انمسحت ${d2(t.deletedAt)}</div></div>
+        <button class="btn btn-green" style="padding:6px 12px;font-size:12px;margin-left:6px;" onclick="restoreTrashItem('${t._tid}')">استرجاع</button>
+        <button class="icon-btn" style="color:var(--stamp);" onclick="deleteTrashItemForever('${t._tid}')">🗑</button>
+      </div>`).join("") + `</div>`}`;
 }
 /* ===================== REP (رابط المندوبين) ===================== */
 function renderRepLogin() {
@@ -2940,6 +3054,7 @@ function renderRepDashboard() {
     </div>
     <div style="padding:14px;">
       ${REP_MODE ? repSyncBadgeHtml() : ""}
+      ${invoiceDraftBannerHtml()}
       ${state._repLastPrint ? `<div class="card" style="padding:10px 12px;margin-bottom:10px;background:#fff;border:1.5px solid var(--green);">
         <div class="flex-between"><strong style="font-size:13px;">✅ ${state._repLastPrint.kind === "sale" ? "انسجلت الفاتورة" : state._repLastPrint.kind === "supvoucher" ? "انسجل سند الدفع" : "انسجل سند القبض"}</strong><button class="icon-btn" onclick="state._repLastPrint=null;render();">✕</button></div>
         <button class="btn btn-green btn-block" style="margin-top:8px;padding:11px;" onclick="${state._repLastPrint.kind === "sale" ? `printSale('${state._repLastPrint.id}')` : state._repLastPrint.kind === "supvoucher" ? `repPrintSupVoucher('${state._repLastPrint.id}')` : `repPrintVoucher('${state._repLastPrint.id}')`}">🖨 ${state._repLastPrint.kind === "sale" ? "اطبع الفاتورة" : state._repLastPrint.kind === "supvoucher" ? "اطبع سند الدفع" : "اطبع سند القبض"}</button>
@@ -3415,7 +3530,7 @@ function renderHeader() {
 /* ===================== SCREEN DISPATCH ===================== */
 function renderScreen() {
   try { onbEnsure(); } catch (e) {}
-  if (state.screen === "home") return guestBannerHtml() + rateCardHtml() + onbStepsHtml() + renderHome();
+  if (state.screen === "home") return invoiceDraftBannerHtml() + guestBannerHtml() + rateCardHtml() + onbStepsHtml() + renderHome();
   return onbTipHtml(state.screen === "suppliers" ? "suppliers" : state.screen) + renderScreenInner();
 }
 function renderScreenInner() {
@@ -3617,8 +3732,8 @@ function suggestUpdate(fieldId) {
   if (q) list = list.filter((n) => normName(n).includes(q)).sort((a, b) => (normName(a).startsWith(q) ? 0 : 1) - (normName(b).startsWith(q) ? 0 : 1));
   list = list.slice(0, 8);
   const exact = q && cfg.names.some((n) => normName(n) === q);
-  const rows = list.map((n, i) => `<div class="list-row" style="padding:9px 12px;cursor:pointer;" onpointerdown="event.preventDefault();suggestPick('${fieldId}', ${cfg.names.indexOf(n)})">${esc(n)}</div>`);
-  if (q && !exact && cfg.addKind) rows.push(`<div class="list-row" style="padding:9px 12px;cursor:pointer;color:var(--green);font-weight:700;" onpointerdown="event.preventDefault();suggestAddNew('${fieldId}')">➕ ${cfg.addKind === "customer" ? "إضافة عميل جديد" : "إضافة مورد جديد"}: ${esc(el.value.trim())}</div>`);
+  const rows = list.map((n, i) => `<div class="list-row" style="padding:9px 12px;cursor:pointer;touch-action:pan-y;" onpointerdown="suggestDown(event,'${fieldId}',${cfg.names.indexOf(n)})" onpointerup="suggestUp(event)">${esc(n)}</div>`);
+  if (q && !exact && cfg.addKind) rows.push(`<div class="list-row" style="padding:9px 12px;cursor:pointer;color:var(--green);font-weight:700;touch-action:pan-y;" onpointerdown="suggestDown(event,'${fieldId}','new')" onpointerup="suggestUp(event)">➕ ${cfg.addKind === "customer" ? "إضافة عميل جديد" : "إضافة مورد جديد"}: ${esc(el.value.trim())}</div>`);
   // القائمة إلها طول ثابت وإنت بتكتب، عشان الشاشة ما تكبر وتصغر مع كل حرف (كانت تهز)
   if (!rows.length) {
     if (!q) { box.style.display = "none"; return; }
@@ -3629,6 +3744,17 @@ function suggestUpdate(fieldId) {
   box.style.display = "block";
   // نحرّك الشاشة مرة وحدة بس لما تبلش تكتب — مش مع كل حرف (كانت الشاشة تهز)
   if (!cfg._scrolled) { cfg._scrolled = true; try { setTimeout(() => el.scrollIntoView({ block: "start", behavior: "auto" }), 250); } catch (e) {} }
+}
+// تمييز بين التمرير (سحب) والكبسة: نسجّل مكان أول لمسة، وبس لو ما تحرّك كثير نعتبرها كبسة ونختار
+// (عشان القائمة الطويلة تنزّل بدل ما تختار أول صنف على طول)
+let _sugTap = null;
+function suggestDown(e, fieldId, idx) { _sugTap = { fieldId: fieldId, idx: idx, x: e.clientX || 0, y: e.clientY || 0 }; }
+function suggestUp(e) {
+  const t = _sugTap; _sugTap = null;
+  if (!t) return;
+  if (Math.abs((e.clientX || 0) - t.x) > 10 || Math.abs((e.clientY || 0) - t.y) > 10) return; // كان تمرير مش كبسة
+  e.preventDefault();
+  if (t.idx === "new") suggestAddNew(t.fieldId); else suggestPick(t.fieldId, t.idx);
 }
 function suggestPick(fieldId, idx) {
   const cfg = SUGGEST[fieldId]; const el = document.getElementById(fieldId);
@@ -3933,7 +4059,8 @@ function renderSales() {
   <div class="row-flex" style="margin-bottom:12px;gap:8px;">
     <button class="btn btn-gold flex1" onclick="openQuickSale()">🧾 فاتورة سريعة</button>
     <button class="btn btn-ghost flex1" style="color:var(--stamp);border-color:var(--stamp);" onclick="openReturnInvoice('sale')">↩️ مرتجع مبيعات</button>
-  </div>`;
+  </div>
+  <button class="btn btn-ghost btn-block" style="margin-bottom:12px;font-size:12.5px;color:var(--inkSoft);" onclick="openTrash()">🗑 سلة المحذوفات${trashCount() ? " (" + trashCount() + ")" : ""}</button>`;
 
   html += `<div class="section-title" style="margin-top:20px;">فواتير المبيعات</div>`;
   html += `<div class="search-wrap" style="margin-bottom:10px;"><span class="search-icon">🔍</span>
@@ -4038,8 +4165,8 @@ function renderSaleCartSheet() {
     <div class="cart-totals" style="padding:10px 0;">
       <div class="flex-between"><span class="row-sub">المجموع الفرعي</span><span class="mono">${fmt(subtotal)} ${esc(settings.currency)}</span></div>
       ${settings.taxRate > 0 ? `<div class="flex-between"><span class="row-sub">الضريبة (${settings.taxRate}%)</span><span class="mono">${fmt(tax)} ${esc(settings.currency)}</span></div>` : ""}
-      <div class="flex-between" style="align-items:center;"><span class="row-sub">خصم (اختياري)</span><input type="text" inputmode="decimal" class="mono" style="width:90px;padding:4px 8px;font-size:12px;" value="${state.saleForm.discount || ""}" placeholder="0" oninput="state.saleForm.discount=this.value;render();" /></div>
-      <div class="flex-between"><strong>الإجمالي</strong><strong class="mono">${fmt(total)} ${esc(settings.currency)}</strong></div>
+      <div class="flex-between" style="align-items:center;"><span class="row-sub">خصم (اختياري)</span><input type="text" inputmode="decimal" class="mono" style="width:90px;padding:4px 8px;font-size:12px;" value="${state.saleForm.discount || ""}" placeholder="0" oninput="state.saleForm.discount=this.value;refreshInvoiceTotals();" /></div>
+      <div class="flex-between"><strong>الإجمالي</strong><strong class="mono" id="live-total">${fmt(total)} ${esc(settings.currency)}</strong></div>
     </div>
     ${state._repLockedWarehouse ? (() => {
       const isMain = !state.saleForm.sourceWarehouseId;
@@ -4085,8 +4212,8 @@ function renderSaleCartSheet() {
         </div>`).join("")}
       <button class="btn btn-ghost btn-block" style="margin-bottom:8px;" onclick="addCheckRow()">＋ إضافة شيك تاني</button>
       <div class="flex-between" style="margin-bottom:10px;padding:8px 10px;background:var(--paperLight);border-radius:8px;"><strong>إجمالي الشيكات</strong><strong class="mono" id="chk-total">${fmt(sumCheckRows())} ${esc(settings.currency)}</strong></div>
-    ` : `<label class="field"><span class="lbl">المبلغ المدفوع الآن</span><input type="text" inputmode="decimal" class="mono" id="sale-paidnow" value="${esc(state.saleForm.paidNow)}" oninput="state.saleForm.paidNow=this.value;render();" /></label>`}
-    ${state.saleForm.payType === "credit" && total - paidNum > 0 ? `<div class="flex-between" style="margin-bottom:10px;"><strong>المتبقي على العميل</strong><strong class="mono" style="color:var(--stamp);">${fmt(total - paidNum)} ${esc(settings.currency)}</strong></div>` : ""}
+    ` : `<label class="field"><span class="lbl">المبلغ المدفوع الآن</span><input type="text" inputmode="decimal" class="mono" id="sale-paidnow" value="${esc(state.saleForm.paidNow)}" oninput="state.saleForm.paidNow=this.value;refreshInvoiceTotals();" /></label>`}
+    <div class="flex-between" id="live-remaining-row" style="margin-bottom:10px;${state.saleForm.payType === "credit" && total - paidNum > 0 ? "" : "display:none;"}"><strong>المتبقي على العميل</strong><strong class="mono" id="live-remaining" style="color:var(--stamp);">${fmt(total - paidNum)} ${esc(settings.currency)}</strong></div>
     ${state.saleForm.payType === "check" ? `<div class="flex-between" id="chk-remaining-row" style="margin-bottom:10px;${total - sumCheckRows() > 0.001 ? "" : "display:none;"}"><strong>المتبقي على العميل</strong><strong class="mono" id="chk-remaining" style="color:var(--stamp);">${fmt(total - sumCheckRows())} ${esc(settings.currency)}</strong></div>` : ""}
     <button class="btn btn-block btn-green" id="sale-submit" style="${canSubmit ? "" : "opacity:.75;"}" onclick="completeSale()">${editing ? "حفظ التعديلات" : "إتمام البيع"}</button>
   `;
@@ -4113,7 +4240,7 @@ function renderQuickSaleSheet() {
     </div>
     ${!editing ? `<button class="btn btn-ghost btn-block" style="margin-bottom:10px;" onclick="toggleSaleQuickMode()">📦 التبديل لفاتورة بأصناف من المخزون</button>` : ``}
     <label class="field"><span class="lbl">رقم الفاتورة الورقية (اختياري)</span><input class="mono" id="sale-invoiceno" value="${esc(state.saleForm.invoiceNo)}" oninput="state.saleForm.invoiceNo=this.value;" placeholder="مثلاً 1042" /></label>
-    <label class="field"><span class="lbl">مجموع الفاتورة</span><input type="text" inputmode="decimal" class="mono" id="sale-quicktotal" value="${esc(state.saleForm.quickTotal)}" oninput="state.saleForm.quickTotal=this.value;render();" placeholder="0" /></label>
+    <label class="field"><span class="lbl">مجموع الفاتورة</span><input type="text" inputmode="decimal" class="mono" id="sale-quicktotal" value="${esc(state.saleForm.quickTotal)}" oninput="state.saleForm.quickTotal=this.value;refreshInvoiceTotals();" placeholder="0" /></label>
     <label class="btn btn-ghost btn-block" style="cursor:pointer;font-size:12px;margin-bottom:10px;">
       📷 ${state.saleForm.photo ? "تغيير صورة الفاتورة" : "تصوير الفاتورة (كاميرا أو معرض)"}
       <input type="file" accept="image/*" style="display:none" onchange="captureQuickSalePhoto(this)" />
@@ -4140,8 +4267,8 @@ function renderQuickSaleSheet() {
         </div>`).join("")}
       <button class="btn btn-ghost btn-block" style="margin-bottom:8px;" onclick="addCheckRow()">＋ إضافة شيك تاني</button>
       <div class="flex-between" style="margin-bottom:10px;padding:8px 10px;background:var(--paperLight);border-radius:8px;"><strong>إجمالي الشيكات</strong><strong class="mono" id="chk-total">${fmt(sumCheckRows())} ${esc(settings.currency)}</strong></div>
-    ` : `<label class="field"><span class="lbl">المبلغ المدفوع الآن</span><input type="text" inputmode="decimal" class="mono" id="sale-paidnow" value="${esc(state.saleForm.paidNow)}" oninput="state.saleForm.paidNow=this.value;render();" /></label>`}
-    ${state.saleForm.payType === "credit" && total - paidNum > 0 ? `<div class="flex-between" style="margin-bottom:10px;"><strong>المتبقي على العميل</strong><strong class="mono" style="color:var(--stamp);">${fmt(total - paidNum)} ${esc(settings.currency)}</strong></div>` : ""}
+    ` : `<label class="field"><span class="lbl">المبلغ المدفوع الآن</span><input type="text" inputmode="decimal" class="mono" id="sale-paidnow" value="${esc(state.saleForm.paidNow)}" oninput="state.saleForm.paidNow=this.value;refreshInvoiceTotals();" /></label>`}
+    <div class="flex-between" id="live-remaining-row" style="margin-bottom:10px;${state.saleForm.payType === "credit" && total - paidNum > 0 ? "" : "display:none;"}"><strong>المتبقي على العميل</strong><strong class="mono" id="live-remaining" style="color:var(--stamp);">${fmt(total - paidNum)} ${esc(settings.currency)}</strong></div>
     ${state.saleForm.payType === "check" ? `<div class="flex-between" id="chk-remaining-row" style="margin-bottom:10px;${total - sumCheckRows() > 0.001 ? "" : "display:none;"}"><strong>المتبقي على العميل</strong><strong class="mono" id="chk-remaining" style="color:var(--stamp);">${fmt(total - sumCheckRows())} ${esc(settings.currency)}</strong></div>` : ""}
     <button class="btn btn-block btn-green" id="sale-submit" style="${canSubmit ? "" : "opacity:.75;"}" onclick="completeSale()">${editing ? "حفظ التعديلات" : "إتمام البيع"}</button>
   `;
@@ -4264,6 +4391,7 @@ function setSalePayType(t) {
 function resetSaleForm() {
   state.cart = []; state.saleForm = { customerId: "", payType: "cash", paidNow: "", quickMode: false, invoiceNo: "", quickTotal: "", photo: null }; state.editingSaleId = null;
   state._repLockedWarehouse = false; state._activeRepId = null;
+  clearInvoiceDraft("sale");
   if (state.modal && state.modal.type === "saleCart") state.modal = null;
   render();
   applyPendingCloudSnapshotIfSafe();
@@ -4453,13 +4581,15 @@ function deleteSale(id) {
   const s = scoped("sales").find((x) => x.id === id);
   if (!s) return;
   const _cust = s.customerId ? ((scoped("customers").find((c) => c.id === s.customerId) || {}).name || "") : "";
-  if (!confirm(`متأكد إنك بدك تمسح فاتورة المبيعات؟\n\n🧾 ${docNo(s, "sales")}${_cust ? " — " + _cust : ""}\n💵 ${fmt(s.total)} ${currentSettings().currency}\n\n⚠️ ما في رجعة بعد الحذف.`)) return;
+  if (!confirm(`متأكد إنك بدك تمسح فاتورة المبيعات؟\n\n🧾 ${docNo(s, "sales")}${_cust ? " — " + _cust : ""}\n💵 ${fmt(s.total)} ${currentSettings().currency}\n\n↩️ بتقدر ترجّعها من «سلة المحذوفات».`)) return;
+  const trash = { _tid: uid(), kind: "sale", deletedAt: Date.now(), docLabel: docNo(s, "sales"), partyName: _cust, total: s.total, record: s, linkedManualCash: scoped("manualCash").filter((m) => m.returnId === id), compEntryIds: [] };
   if (s.sourceWarehouseId) {
     // الفاتورة طلعت من مستودع/سيارة: البضاعة بترجع لنفس المستودع، مش للمحل
     const ts = new Date().toISOString();
     s.items.forEach((it) => {
       const q = Number(it.qty) || 0; if (!q) return;
-      addScoped("warehouseEntries", { id: uid(), warehouseId: s.sourceWarehouseId, ts, type: q > 0 ? "in" : "out", productName: it.name, qty: Math.abs(q), unit: "", party: "", note: "إلغاء فاتورة " + (docNo(s, "sales") || "") });
+      const eid = uid(); trash.compEntryIds.push(eid);
+      addScoped("warehouseEntries", { id: eid, warehouseId: s.sourceWarehouseId, ts, type: q > 0 ? "in" : "out", productName: it.name, qty: Math.abs(q), unit: "", party: "", note: "إلغاء فاتورة " + (docNo(s, "sales") || "") });
     });
   } else {
     const restore = {};
@@ -4468,8 +4598,9 @@ function deleteSale(id) {
   }
   persistScoped("sales", scoped("sales").filter((x) => x.id !== id));
   if (scoped("manualCash").some((m) => m.returnId === id)) persistScoped("manualCash", scoped("manualCash").filter((m) => m.returnId !== id));
+  pushToTrash(trash);
   if (state.editingSaleId === id) resetSaleForm(); else render();
-  flash(s.sourceWarehouseId ? "تم إلغاء الفاتورة ورجعت البضاعة للمستودع" : "تم إلغاء الفاتورة");
+  flash(s.sourceWarehouseId ? "اتمسحت ورجعت البضاعة للمستودع — موجودة بسلة المحذوفات" : "اتمسحت — موجودة بسلة المحذوفات");
 }
 
 /* keep select bound to state without full re-render loop issues */
@@ -4489,7 +4620,8 @@ function renderPurchases() {
   <div class="row-flex" style="margin-bottom:12px;gap:8px;">
     <button class="btn btn-gold flex1" onclick="openQuickPurchase()">🧾 فاتورة سريعة</button>
     <button class="btn btn-ghost flex1" style="color:var(--stamp);border-color:var(--stamp);" onclick="openReturnInvoice('purchase')">↩️ مرتجع مشتريات</button>
-  </div>`;
+  </div>
+  <button class="btn btn-ghost btn-block" style="margin-bottom:12px;font-size:12.5px;color:var(--inkSoft);" onclick="openTrash()">🗑 سلة المحذوفات${trashCount() ? " (" + trashCount() + ")" : ""}</button>`;
 
   html += `<div class="section-title" style="margin-top:20px;">فواتير المشتريات</div>`;
   html += `<div class="search-wrap" style="margin-bottom:10px;"><span class="search-icon">🔍</span>
@@ -4578,7 +4710,7 @@ function renderPurchaseCartSheet() {
       </div>`).join("")
     }</div>
     ${cartAddItemHtml("purchase")}
-    <div class="cart-totals" style="padding:10px 0;"><div class="flex-between"><strong>الإجمالي</strong><strong class="mono">${fmt(total)} ${esc(settings.currency)}</strong></div></div>
+    <div class="cart-totals" style="padding:10px 0;"><div class="flex-between"><strong>الإجمالي</strong><strong class="mono" id="live-total">${fmt(total)} ${esc(settings.currency)}</strong></div></div>
     ${(() => {
       if (state._repLockedPurchaseWarehouse) {
         const wh = scoped("warehouses").find((w) => w.id === state.purchaseForm.destWarehouseId);
@@ -4602,8 +4734,8 @@ function renderPurchaseCartSheet() {
       <button class="btn ${state.purchaseForm.payType === "cash" ? "btn-green" : "btn-ghost"} flex1" onclick="setPurchasePayType('cash')">نقدي</button>
       <button class="btn ${state.purchaseForm.payType === "credit" ? "btn-green" : "btn-ghost"} flex1" onclick="setPurchasePayType('credit')">آجل</button>
     </div>
-    <label class="field"><span class="lbl">المبلغ المدفوع الآن</span><input id="purchase-paidnow" type="text" inputmode="decimal" class="mono" value="${esc(state.purchaseForm.paidNow)}" oninput="state.purchaseForm.paidNow=this.value;render();" /></label>
-    ${state.purchaseForm.payType === "credit" && total - paidNum > 0 ? `<div class="flex-between" style="margin-bottom:10px;"><strong>المتبقي للمورد</strong><strong class="mono" style="color:var(--stamp);">${fmt(total - paidNum)} ${esc(settings.currency)}</strong></div>` : ""}
+    <label class="field"><span class="lbl">المبلغ المدفوع الآن</span><input id="purchase-paidnow" type="text" inputmode="decimal" class="mono" value="${esc(state.purchaseForm.paidNow)}" oninput="state.purchaseForm.paidNow=this.value;refreshInvoiceTotals();" /></label>
+    <div class="flex-between" id="live-remaining-row" style="margin-bottom:10px;${state.purchaseForm.payType === "credit" && total - paidNum > 0 ? "" : "display:none;"}"><strong>المتبقي للمورد</strong><strong class="mono" id="live-remaining" style="color:var(--stamp);">${fmt(total - paidNum)} ${esc(settings.currency)}</strong></div>
     <button class="btn btn-block btn-green" style="${canSubmit ? "" : "opacity:.75;"}" onclick="completePurchase()">${editing ? "حفظ التعديلات" : "حفظ الفاتورة"}</button>
   `;
 }
@@ -4625,7 +4757,7 @@ function renderQuickPurchaseSheet() {
     </div>
     ${!editing ? `<button class="btn btn-ghost btn-block" style="margin-bottom:10px;" onclick="togglePurchaseQuickMode()">📦 التبديل لفاتورة بأصناف من المخزون</button>` : ``}
     <label class="field"><span class="lbl">رقم الفاتورة الورقية (اختياري)</span><input class="mono" id="purchase-invoiceno" value="${esc(state.purchaseForm.invoiceNo)}" oninput="state.purchaseForm.invoiceNo=this.value;" placeholder="مثلاً 1042" /></label>
-    <label class="field"><span class="lbl">مجموع الفاتورة</span><input type="text" inputmode="decimal" class="mono" id="purchase-quicktotal" value="${esc(state.purchaseForm.quickTotal)}" oninput="state.purchaseForm.quickTotal=this.value;render();" placeholder="0" /></label>
+    <label class="field"><span class="lbl">مجموع الفاتورة</span><input type="text" inputmode="decimal" class="mono" id="purchase-quicktotal" value="${esc(state.purchaseForm.quickTotal)}" oninput="state.purchaseForm.quickTotal=this.value;refreshInvoiceTotals();" placeholder="0" /></label>
     <label class="btn btn-ghost btn-block" style="cursor:pointer;font-size:12px;margin-bottom:10px;">
       📷 ${state.purchaseForm.photo ? "تغيير صورة الفاتورة" : "تصوير الفاتورة (كاميرا أو معرض)"}
       <input type="file" accept="image/*" style="display:none" onchange="captureQuickPurchasePhoto(this)" />
@@ -4636,8 +4768,8 @@ function renderQuickPurchaseSheet() {
       <button class="btn ${state.purchaseForm.payType === "cash" ? "btn-green" : "btn-ghost"} flex1" onclick="setPurchasePayType('cash')">نقدي</button>
       <button class="btn ${state.purchaseForm.payType === "credit" ? "btn-green" : "btn-ghost"} flex1" onclick="setPurchasePayType('credit')">آجل</button>
     </div>
-    <label class="field"><span class="lbl">المبلغ المدفوع الآن</span><input id="purchase-paidnow" type="text" inputmode="decimal" class="mono" value="${esc(state.purchaseForm.paidNow)}" oninput="state.purchaseForm.paidNow=this.value;render();" /></label>
-    ${state.purchaseForm.payType === "credit" && total - paidNum > 0 ? `<div class="flex-between" style="margin-bottom:10px;"><strong>المتبقي للمورد</strong><strong class="mono" style="color:var(--stamp);">${fmt(total - paidNum)} ${esc(settings.currency)}</strong></div>` : ""}
+    <label class="field"><span class="lbl">المبلغ المدفوع الآن</span><input id="purchase-paidnow" type="text" inputmode="decimal" class="mono" value="${esc(state.purchaseForm.paidNow)}" oninput="state.purchaseForm.paidNow=this.value;refreshInvoiceTotals();" /></label>
+    <div class="flex-between" id="live-remaining-row" style="margin-bottom:10px;${state.purchaseForm.payType === "credit" && total - paidNum > 0 ? "" : "display:none;"}"><strong>المتبقي للمورد</strong><strong class="mono" id="live-remaining" style="color:var(--stamp);">${fmt(total - paidNum)} ${esc(settings.currency)}</strong></div>
     <button class="btn btn-block btn-green" style="${canSubmit ? "" : "opacity:.75;"}" onclick="completePurchase()">${editing ? "حفظ التعديلات" : "حفظ الفاتورة"}</button>
   `;
 }
@@ -4676,6 +4808,7 @@ function resetPurchaseForm() {
   state.pcart = []; state.purchaseForm = { supplierId: "", payType: "cash", paidNow: "", quickMode: false, invoiceNo: "", quickTotal: "", photo: null }; state.editingPurchaseId = null;
   state._activeRepId = null;
   state._repLockedPurchaseWarehouse = false;
+  clearInvoiceDraft("purchase");
   if (state.modal && state.modal.type === "purchaseCart") state.modal = null;
   render();
   applyPendingCloudSnapshotIfSafe();
@@ -4791,14 +4924,16 @@ function deletePurchase(id) {
   const p = scoped("purchases").find((x) => x.id === id);
   if (!p) return;
   const _sup = p.supplierId ? ((scoped("suppliers").find((x) => x.id === p.supplierId) || {}).name || "") : "";
-  if (!confirm(`متأكد إنك بدك تمسح فاتورة الشراء؟\n\n🧾 ${docNo(p, "purchases")}${_sup ? " — " + _sup : ""}\n💵 ${fmt(p.total)} ${currentSettings().currency}\n\n⚠️ ما في رجعة بعد الحذف.`)) return;
+  if (!confirm(`متأكد إنك بدك تمسح فاتورة الشراء؟\n\n🧾 ${docNo(p, "purchases")}${_sup ? " — " + _sup : ""}\n💵 ${fmt(p.total)} ${currentSettings().currency}\n\n↩️ بتقدر ترجّعها من «سلة المحذوفات».`)) return;
+  const trash = { _tid: uid(), kind: "purchase", deletedAt: Date.now(), docLabel: docNo(p, "purchases"), partyName: _sup, total: p.total, record: p, linkedManualCash: scoped("manualCash").filter((m) => m.returnId === id) };
   const restore = {};
   p.items.forEach((it) => { restore[it.productId] = (restore[it.productId] || 0) - it.qty; });
   persistScoped("products", scoped("products").map((pr) => (restore[pr.id] ? { ...pr, stock: pr.stock + restore[pr.id] } : pr)));
   persistScoped("purchases", scoped("purchases").filter((x) => x.id !== id));
   if (scoped("manualCash").some((m) => m.returnId === id)) persistScoped("manualCash", scoped("manualCash").filter((m) => m.returnId !== id));
+  pushToTrash(trash);
   if (state.editingPurchaseId === id) resetPurchaseForm(); else render();
-  flash("تم إلغاء فاتورة الشراء");
+  flash("اتمسحت — موجودة بسلة المحذوفات");
 }
 
 /* new item on invoice modal (purchases) */
@@ -5249,6 +5384,41 @@ function addVoucher(kind, partyId) {
 function addCheckRow() { state._checkRows = state._checkRows || []; state._checkRows.push({ amount: "", checkNo: "", bank: "", dueDate: "", photo: null }); render(); }
 function removeCheckRow(i) { state._checkRows.splice(i, 1); render(); }
 function updateCheckRow(i, field, val) { state._checkRows[i][field] = val; if (field === "amount") refreshCheckTotals(); }
+// تحديث مباشر لإجمالي الفاتورة والمتبقي (بيع/شراء) بدون رسم الشاشة — عشان الكيبورد ما يسكّر والكبسة ما تضيع
+function refreshInvoiceTotals() {
+  try {
+    const settings = currentSettings(); const cur = esc(settings.currency);
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    const m = state.modal && state.modal.type;
+    let total = 0, paidNum = 0, isCredit = false, isCheck = false;
+    if (m === "saleCart") {
+      const quick = !!state.saleForm.quickMode;
+      if (quick) total = parseFloat(state.saleForm.quickTotal) || 0;
+      else { const sub = state.cart.reduce((a, c) => a + c.price * c.qty, 0); total = Math.max(0, sub + sub * ((settings.taxRate || 0) / 100) - (parseFloat(state.saleForm.discount) || 0)); }
+      isCheck = state.saleForm.payType === "check";
+      paidNum = isCheck ? sumCheckRows() : (parseFloat(state.saleForm.paidNow) || 0);
+      isCredit = state.saleForm.payType === "credit";
+    } else if (m === "purchaseCart") {
+      const quick = !!state.purchaseForm.quickMode;
+      if (quick) total = parseFloat(state.purchaseForm.quickTotal) || 0;
+      else total = state.pcart.reduce((a, c) => a + c.cost * c.qty, 0);
+      paidNum = parseFloat(state.purchaseForm.paidNow) || 0;
+      isCredit = state.purchaseForm.payType === "credit";
+    } else return;
+    set("live-total", fmt(total) + " " + cur);
+    const row = document.getElementById("live-remaining-row");
+    const rem = total - paidNum;
+    if (row) {
+      if (isCredit && rem > 0.001) { row.style.display = ""; set("live-remaining", fmt(rem) + " " + cur); }
+      else row.style.display = "none";
+    }
+    if (isCheck) {
+      const crow = document.getElementById("chk-remaining-row"); const crem = total - sumCheckRows();
+      set("chk-remaining", fmt(crem) + " " + cur);
+      if (crow) crow.style.display = crem > 0.001 ? "" : "none";
+    }
+  } catch (e) {}
+}
 // بنحدّث الأرقام اللي بتعتمد على مبلغ الشيك مباشرة — بدون ما نرسم الشاشة كلها (عشان ما يسكّر الكيبورد وتضيع الكبسة)
 function refreshCheckTotals() {
   try {
@@ -7339,6 +7509,7 @@ function renderModal() {
   else if (m.type === "barcodeLabels") inner = barcodeLabelsModalHtml();
   else if (m.type === "invoiceDetail") inner = invoiceDetailHtml(m.txKind, m.txId);
   else if (m.type === "returnItem") inner = returnItemModalHtml(m.txKind, m.txId, m.itemIndex);
+  else if (m.type === "trash") inner = trashModalHtml();
   else if (m.type === "scan") return scannerModalHtml();
   return `<div class="modal-backdrop" onclick="if(event.target===this && Date.now()-(window._suggestPickTs||0)>900)closeModal();"><div class="modal-box">${inner}</div></div>`;
 }
