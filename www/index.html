@@ -8740,7 +8740,7 @@ function repRetryDeferred() {
     const op = x.op; const rep = reps.find((r) => r.email === op.repEmail && r.id === op.repId);
     const tooOld = Date.now() - (x.at || 0) > 3 * 864e5;
     if (rep && !tooOld && repOpTargetMissing(op, rep)) { keep.push(x); return; }
-    if (rep && !tooOld) { try { if (repApplyOp(op, rep)) touched.add(rep.accountId); } catch (e) { console.error("deferred op failed", e); } }
+    if (rep && !tooOld) { try { if (repApplyOp(op, rep)) touched.add(rep.accountId); } catch (e) { console.error("deferred op failed — keeping for retry", e); keep.push(x); return; } }
     (merged[op.repEmail] = merged[op.repEmail] || []).push(op.id);
     merged[op.repEmail] = merged[op.repEmail].slice(-300);
   });
@@ -8775,7 +8775,8 @@ async function repMergeInbox(docs) {
     if ((merged[op.repEmail] || []).includes(op.id)) continue;
     // تعديل على فاتورة لسا ما وصلت لهالجهاز (مثلاً جهاز إدارة ثاني استلم الفاتورة): ما منضيّعه — منأجّله لحد ما توصل
     if (repOpTargetMissing(op, rep)) { repDeferOp(op); continue; }
-    try { if (repApplyOp(op, rep)) touched.add(rep.accountId); } catch (e) { console.error("rep op apply failed", e); }
+    try { if (repApplyOp(op, rep)) touched.add(rep.accountId); }
+    catch (e) { console.error("rep op apply failed — deferring for retry", e); repDeferOp(op); continue; }
     (merged[op.repEmail] = merged[op.repEmail] || []).push(op.id);
     merged[op.repEmail] = merged[op.repEmail].slice(-300);
   }
