@@ -1638,7 +1638,7 @@ function onSyncBadgeTap() {
   if (cloudPushFailed || cloudHasUnsynced(acc)) cloudPushNow();
 }
 // لما تطلع من التطبيق (أو تقفل الشاشة) ارفع فورًا، ولما ترجع أو يرجع النت كمّل أي رفع معلّق
-document.addEventListener("visibilitychange", () => { cloudFlushNow(); updateSyncBadge(); });
+document.addEventListener("visibilitychange", () => { cloudFlushNow(); updateSyncBadge(); if (!document.hidden) { try { repStartInbox(); } catch (e) {} } });
 window.addEventListener("pagehide", () => cloudFlushNow());
 window.addEventListener("online", () => { cloudFlushNow(); updateSyncBadge(); });
 window.addEventListener("offline", () => updateSyncBadge());
@@ -8357,13 +8357,18 @@ function repApplyView(v) {
   (v.handovers || []).forEach((h) => h && h.id && inView.add(h.id));
   const nowT = Date.now();
   const pending = repOutbox().filter((o) => {
-    if (o.sent && nowT - (o.sentAt || o.at || nowT) > 24 * 3600e3) return false;
+    // الحركة ظهرت فعلياً بنسخة الإدارة؟ بتبين منها — ما في داعي نكررها كمعلّقة (إلا لو لسا ما انبعتت)
     if (o.t === "add" && o.rec && inView.has(o.rec.id)) return !o.sent ? true : false;
-    if (merged.has(o.id)) {
-      // انستلمت بس لسا ما وصلت بالشاشة؟ منضل نعرضها شوي بدل ما تختفي
-      if (o.t === "add" && o.rec && o.key !== "cashHandovers") { o._mergedAt = o._mergedAt || nowT; return nowT - o._mergedAt < 15 * 60e3; }
-      return false;
+    // فاتورة بيع/شراء أو قبض من المندوب: نضل نعرضها عند المندوب لحد ما تبين بنسخة الإدارة،
+    // ما نشيلها على توقيت (كانت تختفي بعد 15 دقيقة/24 ساعة حتى لو لسا ما وصلت للإدارة بسبب تأخر المزامنة).
+    // أمان: لو انعدّت مدمجة وما ظهرت بالنسخة بعد 3 أيام (يعني مرفوضة لسبب ما) بننظّفها عشان ما تعلق للأبد.
+    if (o.t === "add" && o.rec && o.key !== "cashHandovers") {
+      if (merged.has(o.id)) { o._mergedAt = o._mergedAt || nowT; if (nowT - o._mergedAt > 3 * 864e5) return false; }
+      return true;
     }
+    // باقي الأنواع (التسليمات، تعديلات الفواتير، حركات الستوك): السلوك القديم زي ما هو
+    if (o.sent && nowT - (o.sentAt || o.at || nowT) > 24 * 3600e3) return false;
+    if (merged.has(o.id)) return false;
     return true;
   });
   repApplying = true;
