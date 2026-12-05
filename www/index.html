@@ -134,6 +134,8 @@
 // جهاز المندوب بيستعمل تخزين منفصل عشان ما يختلط مع أي بيانات ثانية على الجوال
 const REP_MODE = (() => { try { return localStorage.getItem("daftar__repMode") || ""; } catch (e) { return ""; } })();
 const LS_PREFIX = REP_MODE ? "daftarrep_" : "daftar_";
+// رقم النسخة — لازم يطابق محتوى ملف version.txt. لما يختلفوا، البرنامج بيحدّث حاله تلقائيًا.
+const APP_BUILD = "2026-12-05-1";
 /* ===================== اللغة: عربي / English ===================== */
 // الترجمة بتصير على الشاشة بعد الرسم: كل نص عربي معروف بيتبدّل بالإنجليزي (أسماء الزبائن والأصناف بتضل زي ما هي)
 let LANG = (() => {
@@ -1638,10 +1640,61 @@ function onSyncBadgeTap() {
   if (cloudPushFailed || cloudHasUnsynced(acc)) cloudPushNow();
 }
 // لما تطلع من التطبيق (أو تقفل الشاشة) ارفع فورًا، ولما ترجع أو يرجع النت كمّل أي رفع معلّق
-document.addEventListener("visibilitychange", () => { cloudFlushNow(); updateSyncBadge(); if (!document.hidden) { try { repStartInbox(); } catch (e) {} } });
+document.addEventListener("visibilitychange", () => { cloudFlushNow(); updateSyncBadge(); if (!document.hidden) { try { repStartInbox(); } catch (e) {} try { checkForUpdate(); } catch (e) {} } });
 window.addEventListener("pagehide", () => cloudFlushNow());
-window.addEventListener("online", () => { cloudFlushNow(); updateSyncBadge(); });
+window.addEventListener("online", () => { cloudFlushNow(); updateSyncBadge(); checkForUpdate(); });
 window.addEventListener("offline", () => updateSyncBadge());
+
+/* ===== التحديث التلقائي: كل الأجهزة بتحمّل آخر نسخة لحالها =====
+   البرنامج بيقارن رقمه (APP_BUILD) مع ملف version.txt على السيرفر. لو في نسخة أحدث:
+   - إذا المستخدم مش بنص فاتورة → بيرفع أي شي معلّق وبيعيد تحميل الصفحة لحاله.
+   - إذا بنص فاتورة (سلة فيها أصناف أو نافذة إدخال مفتوحة) → بيستنى، وبيعرض شريط "تحديث" يكبسه لما يفضى.
+   حماية من التكرار اللانهائي: ما بيحاول يحدّث لنفس النسخة أكتر من مرة خلال 10 دقايق. */
+var _updateLatest = null;
+function updateReloadSafe() {
+  const cartBusy = (state.cart && state.cart.length > 0) || (state.pcart && state.pcart.length > 0) || (state._rrCart && state._rrCart.length > 0);
+  const modalBusy = state.modal && ["saleCart", "purchaseCart", "repCollect", "repHandover", "repReturn", "repPaySupplier"].includes(state.modal.type);
+  return !cartBusy && !modalBusy;
+}
+function doUpdateReload() {
+  try { sessionStorage.setItem("dftrUpdTry", JSON.stringify({ v: _updateLatest, t: Date.now() })); } catch (e) {}
+  try { cloudFlushNow(); } catch (e) {}
+  try { if (typeof repFlush === "function") repFlush(); } catch (e) {}
+  // ننتظر شوي عشان نعطي فرصة لرفع أي شي معلّق قبل إعادة التحميل (والبيانات محفوظة محليًا بأي حال)
+  setTimeout(() => { try { location.reload(); } catch (e) { location.href = location.pathname + location.search; } }, 1200);
+}
+function showUpdateBar() {
+  if (document.getElementById("dftrUpdateBar")) return;
+  const bar = document.createElement("div");
+  bar.id = "dftrUpdateBar";
+  bar.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:999999;background:#233F27;color:#fff;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14px;box-shadow:0 -2px 12px rgba(0,0,0,.25);font-family:inherit;";
+  const span = document.createElement("span"); span.textContent = "🔄 في نسخة جديدة من البرنامج";
+  const btn = document.createElement("button"); btn.textContent = "تحديث الآن";
+  btn.style.cssText = "background:#fff;color:#233F27;border:none;border-radius:8px;padding:8px 16px;font-weight:700;font-size:14px;";
+  btn.onclick = doUpdateReload;
+  bar.appendChild(span); bar.appendChild(btn);
+  document.body.appendChild(bar);
+}
+function maybeAutoReload() {
+  if (!_updateLatest) return;
+  if (updateReloadSafe()) doUpdateReload(); else showUpdateBar();
+}
+async function checkForUpdate() {
+  try {
+    const res = await fetch("version.txt?ts=" + Date.now(), { cache: "no-store" });
+    if (!res || !res.ok) return;
+    const latest = (await res.text()).trim();
+    if (!latest || latest === APP_BUILD) { try { sessionStorage.removeItem("dftrUpdTry"); } catch (e) {} return; }
+    _updateLatest = latest;
+    // حماية من التكرار: لو حاولنا نحدّث لنفس النسخة خلال آخر 10 دقايق وما زبط (كاش السيرفر لسا قديم)، نعرض الشريط بدل ما نلفّ
+    let tried = {}; try { tried = JSON.parse(sessionStorage.getItem("dftrUpdTry") || "{}"); } catch (e) {}
+    if (tried.v === latest && Date.now() - (tried.t || 0) < 10 * 60000) { showUpdateBar(); return; }
+    maybeAutoReload();
+  } catch (e) { /* أخطاء الشبكة بتتجاهل */ }
+}
+// يشتغل بكل الأجهزة (إدارة ومندوب): فحص أول بعد 6 ثواني، وبعدها كل 3 دقايق
+setTimeout(checkForUpdate, 6000);
+setInterval(checkForUpdate, 180000);
 // محاولة تلقائية كل 20 ثانية إذا في تعديلات لسه ما وصلت
 setInterval(() => {
   if (!cloudIsEnabled() || cloudPushInFlight || cloudSyncTimer || cloudSyncBlocked) return;
@@ -3907,6 +3960,7 @@ function closeModal() {
   }
   state.modal = back ? (typeof back === "object" ? back : { type: back }) : null;
   render(); applyPendingCloudSnapshotIfSafe();
+  if (_updateLatest && updateReloadSafe()) { try { maybeAutoReload(); } catch (e) {} }
 }
 /* ===== زر الرجوع تبع الجوال: يرجع خطوة لورا بدل ما يطلع من التطبيق ===== */
 // بيرجّع true إذا رجع خطوة، و false إذا إحنا أصلًا بالشاشة الرئيسية (وقتها التطبيق بيطلع عادي)
@@ -7769,7 +7823,8 @@ function settingsModalHtml() {
       ${isHigh ? `<div class="row-sub" style="color:var(--stamp);margin-top:4px;">⚠️ قربت من الامتلاء — امسح صور فواتير قديمة مش محتاجها (خصوصًا "الفواتير السريعة" القديمة) عشان تتجنب فشل الحفظ</div>` : ""}
     </div>
     ${state._showPerf ? perfLogHtml() : ""}
-    <button class="btn btn-green btn-block" onclick="saveSettingsFromForm()">حفظ</button>`;
+    <button class="btn btn-green btn-block" onclick="saveSettingsFromForm()">حفظ</button>
+    <div class="row-sub" style="text-align:center;margin-top:12px;opacity:.6;font-size:11px;" onclick="checkForUpdate()">نسخة البرنامج: ${esc(APP_BUILD)}</div>`;
 }
 function partyModalHtml(kind, party) {
   const isCustomer = kind === "customer";
