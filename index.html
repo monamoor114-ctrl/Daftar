@@ -135,7 +135,7 @@
 const REP_MODE = (() => { try { return localStorage.getItem("daftar__repMode") || ""; } catch (e) { return ""; } })();
 const LS_PREFIX = REP_MODE ? "daftarrep_" : "daftar_";
 // رقم النسخة — لازم يطابق محتوى ملف version.txt. لما يختلفوا، البرنامج بيحدّث حاله تلقائيًا.
-const APP_BUILD = "2026-12-06-1";
+const APP_BUILD = "2026-12-05-1";
 /* ===================== اللغة: عربي / English ===================== */
 // الترجمة بتصير على الشاشة بعد الرسم: كل نص عربي معروف بيتبدّل بالإنجليزي (أسماء الزبائن والأصناف بتضل زي ما هي)
 let LANG = (() => {
@@ -8801,8 +8801,7 @@ function repRetryDeferred() {
     const tooOld = Date.now() - (x.at || 0) > 3 * 864e5;
     if (rep && !tooOld && repOpTargetMissing(op, rep)) { keep.push(x); return; }
     if (rep && !tooOld) { try { if (repApplyOp(op, rep)) touched.add(rep.accountId); } catch (e) { console.error("deferred op failed — keeping for retry", e); keep.push(x); return; } }
-    merged[op.repEmail] = merged[op.repEmail] || [];
-    if (!merged[op.repEmail].includes(op.id)) merged[op.repEmail].push(op.id);
+    (merged[op.repEmail] = merged[op.repEmail] || []).push(op.id);
     merged[op.repEmail] = merged[op.repEmail].slice(-300);
   });
   if (keep.length === q.length) return;
@@ -8811,14 +8810,6 @@ function repRetryDeferred() {
   scheduleRepPublish(800);
 }
 setInterval(() => { try { if (!REP_MODE && typeof repMerging !== "undefined" && !repMerging) repRetryDeferred(); } catch (e) {} }, 30000);
-// حركة "إضافة" من مندوب انعدّت مستلمة (id بقائمة المدمجة) بس سجلّها مش موجود فعليًا عندنا:
-// يعني انحرقت سابقًا (انمسحت من السحابة واتعلّمت كمدمجة بدون ما تنطبق فعليًا). لو رجعت تنبعت لازم نعيد تطبيقها.
-function repOpRecordMissing(op, rep) {
-  if (!op || op.t !== "add" || !op.rec || !op.rec.id) return false;
-  const acc = rep.accountId;
-  if (op.key === "cashHandovers") return !((loadKey("cashHandovers", []) || []).some((h) => h.id === op.rec.id));
-  return !((DB[op.key] || []).some((x) => x.id === op.rec.id && x.accountId === acc));
-}
 async function repMergeInbox(docs) {
   if (repMerging) return;
   try { repRetryDeferred(); } catch (e) {}
@@ -8841,14 +8832,12 @@ async function repMergeInbox(docs) {
       try { const s2 = await d.ref.get(); if (s2.exists) { op = s2.data(); await d.ref.delete(); } } catch (e2) { console.error("rep op take failed", e2); continue; }
     }
     if (!op) continue;
-    // عادةً منتخطّى الحركة المدمجة. بس لو كانت "إضافة" وسجلّها مش موجود فعليًا (انحرقت سابقًا) ورجعت تنبعت — منعيد تطبيقها بدل ما نتجاهلها
-    if ((merged[op.repEmail] || []).includes(op.id) && !repOpRecordMissing(op, rep)) continue;
+    if ((merged[op.repEmail] || []).includes(op.id)) continue;
     // تعديل على فاتورة لسا ما وصلت لهالجهاز (مثلاً جهاز إدارة ثاني استلم الفاتورة): ما منضيّعه — منأجّله لحد ما توصل
     if (repOpTargetMissing(op, rep)) { repDeferOp(op); continue; }
     try { if (repApplyOp(op, rep)) touched.add(rep.accountId); }
     catch (e) { console.error("rep op apply failed — deferring for retry", e); repDeferOp(op); continue; }
-    merged[op.repEmail] = merged[op.repEmail] || [];
-    if (!merged[op.repEmail].includes(op.id)) merged[op.repEmail].push(op.id);
+    (merged[op.repEmail] = merged[op.repEmail] || []).push(op.id);
     merged[op.repEmail] = merged[op.repEmail].slice(-300);
   }
   saveKey("repMerged", merged);
@@ -9216,29 +9205,9 @@ function deleteRepAccount(id) {
   flash("تم حذف المندوب");
   render();
 }
-// إعادة إرسال الحركات العالقة: حركة انبعتت بس لسا بصندوق الصادر (يعني ما تأكد وصولها للإدارة)
-// من أكتر من 4 دقايق → منعلّمها "مش مبعوتة" عشان تنبعت كمان مرة. آمن تمامًا: الإرسال بيكتب فوق نفس
-// الحركة (نفس الرقم)، والإدارة بتتجاهلها لو أصلاً موجودة، وبتطبّقها لو كانت محروقة. بحدود معقولة (كل 8 دقايق، لـ30 محاولة).
-function repResendStuck() {
-  if (!REP_MODE || !navigator.onLine) return;
-  const out = repOutbox();
-  const now = Date.now();
-  let changed = false;
-  out.forEach((o) => {
-    if (!o.sent) return;
-    const age = now - (o.sentAt || o.at || now);
-    const sinceResend = now - (o._resentAt || 0);
-    if (age > 4 * 60000 && sinceResend > 8 * 60000 && (o._resendTries || 0) < 30) {
-      o.sent = false; o._resentAt = now; o._resendTries = (o._resendTries || 0) + 1; changed = true;
-    }
-  });
-  if (changed) { repSetOutbox(out); repFlush(); }
-}
 if (REP_MODE) {
-  window.addEventListener("online", () => { repFlush(); repResendStuck(); });
+  window.addEventListener("online", () => repFlush());
   setInterval(() => repFlush(), 30000);
-  setInterval(() => repResendStuck(), 120000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) { try { repResendStuck(); } catch (e) {} } });
 }
 
 
