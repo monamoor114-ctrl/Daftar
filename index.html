@@ -135,7 +135,7 @@
 const REP_MODE = (() => { try { return localStorage.getItem("daftar__repMode") || ""; } catch (e) { return ""; } })();
 const LS_PREFIX = REP_MODE ? "daftarrep_" : "daftar_";
 // رقم النسخة — لازم يطابق محتوى ملف version.txt. لما يختلفوا، البرنامج بيحدّث حاله تلقائيًا.
-const APP_BUILD = "2026-12-06-2";
+const APP_BUILD = "2026-12-06-3";
 /* ===================== اللغة: عربي / English ===================== */
 // الترجمة بتصير على الشاشة بعد الرسم: كل نص عربي معروف بيتبدّل بالإنجليزي (أسماء الزبائن والأصناف بتضل زي ما هي)
 let LANG = (() => {
@@ -7556,6 +7556,7 @@ function renderModal() {
   else if (m.type === "repPaySupplier") inner = repPaySupplierModalHtml();
   else if (m.type === "repReturn") inner = repReturnModalHtml();
   else if (m.type === "repStatement") inner = repStatementModalHtml();
+  else if (m.type === "repStuck") inner = repStuckModalHtml();
   else if (m.type === "repCustomers") inner = repCustomersModalHtml(m.repId);
   else if (m.type === "damage") inner = damageModalHtml(m.productId);
   else if (m.type === "repHandover") inner = repHandoverModalHtml();
@@ -8587,8 +8588,47 @@ function repSyncBadgeHtml() {
   const unsent = cnt(out.filter((o) => !o.sent));
   const waiting = cnt(out.filter((o) => o.sent));
   if (unsent) return `<div class="card" style="padding:8px 12px;margin-bottom:10px;background:var(--goldLight);font-size:12.5px;">⏳ ${unsent} حركة بانتظار الإنترنت عشان تنبعت <button class="btn btn-ghost" style="padding:2px 8px;font-size:11px;min-height:0;margin-inline-start:6px;" onclick="repFlush()">إرسال</button></div>`;
-  if (waiting) return `<div class="card" style="padding:8px 12px;margin-bottom:10px;background:var(--greenLight);font-size:12.5px;">📤 ${waiting} حركة انبعتت وبانتظار الحساب الرئيسي</div>`;
+  if (waiting) {
+    const stuck = repStuckOps().length;
+    return `<div class="card" style="padding:8px 12px;margin-bottom:10px;background:var(--greenLight);font-size:12.5px;">📤 ${waiting} حركة انبعتت وبانتظار الحساب الرئيسي${stuck ? ` <button class="btn btn-ghost" style="padding:2px 8px;font-size:11px;min-height:0;margin-inline-start:6px;color:var(--stamp);border-color:var(--stamp);" onclick="openRepStuck()">⚠️ عالقة من زمان؟</button>` : ""}</div>`;
+  }
   return `<div class="row-sub" style="margin-bottom:10px;color:var(--green);">✅ كل حركاتك واصلة للحساب الرئيسي</div>`;
+}
+// حركات عالقة من زمان عند المندوب: انبعتت بس ما ظهرت بالحساب الرئيسي من أكتر من يوم (غالبًا مكرّرة/غلط).
+// المندوب بيقدر يحذفها من جهازه هو بس — محلي تمامًا، ما بيأثر على الحساب الرئيسي ولا على أي جهاز ثاني.
+function repStuckOps() {
+  const now = Date.now();
+  return repOutbox().filter((o) => o.sent && o.t === "add" && (now - (o.sentAt || o.at || now) > 864e5));
+}
+function repOpDesc(op) {
+  const r = op.rec || {}; const cur = (currentSettings().currency) || "دينار";
+  const pName = (id, kind) => { const p = (scoped(kind === "supplier" ? "suppliers" : "customers") || []).find((x) => x.id === id); return p ? p.name : ""; };
+  if (op.key === "vouchers") return `💰 ${r.partyKind === "supplier" ? "دفعة لمورد" : "قبض"} ${fmt(r.amount || 0)} ${cur}${r.partyId ? " — " + pName(r.partyId, r.partyKind) : ""}`;
+  if (op.key === "sales") return `🧾 فاتورة بيع ${fmt(r.total || 0)} ${cur}${r.customerId ? " — " + pName(r.customerId, "customer") : ""}`;
+  if (op.key === "purchases") return `🛒 فاتورة شراء ${fmt(r.total || 0)} ${cur}`;
+  if (op.key === "cashHandovers") return `📤 تسليم كاش ${fmt(r.amount || 0)} ${cur}`;
+  return "حركة";
+}
+function openRepStuck() { state.modal = { type: "repStuck" }; render(); }
+function repStuckModalHtml() {
+  const ops = repStuckOps();
+  return `<div class="modal-title-row"><h3>⚠️ حركات عالقة من زمان</h3><button class="close-x" onclick="closeModal()">✕</button></div>
+    <div class="row-sub" style="margin-bottom:10px;">هاي حركات انبعتت من زمان بس ما ظهرت بالحساب الرئيسي. إذا كانت <b>غلط أو مكرّرة</b> احذفها من جهازك. إذا كانت <b>صحيحة</b> سيبها أو احكي مع الإدارة.</div>
+    ${ops.length === 0 ? emptyState("ما في حركات عالقة 👍", true) : ops.map((o) => `
+      <div class="card flex-between" style="padding:10px 12px;margin-bottom:8px;">
+        <div class="flex1" style="min-width:0;"><div style="font-size:13px;">${repOpDesc(o)}</div><div class="mono row-sub">${fmtDateTime(o.sentAt || o.at)}</div></div>
+        <button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;color:var(--stamp);border-color:var(--stamp);white-space:nowrap;" onclick="repDismissStuckOp('${o.id}')">🗑 احذفها من جهازي</button>
+      </div>`).join("")}`;
+}
+function repDismissStuckOp(opId) {
+  const out = repOutbox();
+  const op = out.find((o) => o.id === opId);
+  if (!op) { closeModal(); return; }
+  if (!confirm("بدك تحذف هالحركة العالقة من جهازك؟\n\n" + repOpDesc(op) + "\n\nملاحظة: إذا كانت صحيحة لازم تسجّلها من جديد. إذا مكرّرة أو غلط، احذفها بأمان — ما بتأثر على الحساب الرئيسي.")) return;
+  repSetOutbox(out.filter((o) => o.id !== opId));
+  state.modal = null;
+  flash("✅ انحذفت من جهازك");
+  bgRender();
 }
 
 /* ---------- جهاز صاحب الشركة: تجهيز نسخة المندوب واستلام حركاته ---------- */
