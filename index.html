@@ -136,7 +136,7 @@
 const REP_MODE = (() => { try { return localStorage.getItem("daftar__repMode") || ""; } catch (e) { return ""; } })();
 const LS_PREFIX = REP_MODE ? "daftarrep_" : "daftar_";
 // رقم النسخة — لازم يطابق محتوى ملف version.txt. لما يختلفوا، البرنامج بيحدّث حاله تلقائيًا.
-const APP_BUILD = "2026-12-08-1";
+const APP_BUILD = "2026-12-08-2";
 /* ===================== اللغة: عربي / English ===================== */
 // الترجمة بتصير على الشاشة بعد الرسم: كل نص عربي معروف بيتبدّل بالإنجليزي (أسماء الزبائن والأصناف بتضل زي ما هي)
 let LANG = (() => {
@@ -3432,7 +3432,7 @@ function repStatementModalHtml() {
         <span style="font-size:13px;">الرصيد الحالي</span>
         <strong class="mono" style="font-size:17px;color:${balance > 0 ? "var(--gold)" : "var(--green)"};">${fmt(Math.abs(balance))} ${esc(settings.currency)} ${balance > 0 ? "عليه" : balance < 0 ? "له" : ""}</strong>
       </div>
-      <div class="row-sub" style="margin-bottom:8px;">آخر الحركات (للعرض فقط)</div>
+      <div class="row-sub" style="margin-bottom:8px;">آخر الحركات (للكشف الكامل اطبع/شارك فوق)</div>
       <div class="card" style="max-height:340px;overflow-y:auto;padding:0;">
         ${combined.length === 0 ? emptyState("لا توجد حركات بعد", true) : combined.map((tx) => {
           if (tx.kind === "invoice") {
@@ -3444,6 +3444,7 @@ function repStatementModalHtml() {
   }
   return `<div class="modal-title-row"><h3>📋 كشف حساب عميل</h3><button class="close-x" onclick="closeModal()">✕</button></div>
     ${options.length === 0 ? `<div class="row-sub" style="color:var(--stamp);">لسه ما بعتش لحد — الكشف بيبقى متاح بعد أول فاتورة بيع لعميل.</div>` : suggestFieldHtml("rep-stmt-customer", options, selectedId, "العميل — اكتب اسمه", "اكتب اسم العميل...", "repResolveCustField")}
+    ${selected ? `<button class="btn btn-green btn-block" style="margin:12px 0 0;" onclick="printPartyStatement('customer','${selectedId}')">🖨 طباعة / مشاركة الكشف (PDF)</button>` : ""}
     ${body}`;
 }
 /* ===================== تسليم الكاش (مندوب ↔ مالك) ===================== */
