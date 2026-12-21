@@ -136,7 +136,7 @@
 const REP_MODE = (() => { try { return localStorage.getItem("daftar__repMode") || ""; } catch (e) { return ""; } })();
 const LS_PREFIX = REP_MODE ? "daftarrep_" : "daftar_";
 // رقم النسخة — لازم يطابق محتوى ملف version.txt. لما يختلفوا، البرنامج بيحدّث حاله تلقائيًا.
-const APP_BUILD = "2026-12-13-1";
+const APP_BUILD = "2026-12-21-1";
 /* ===================== اللغة: عربي / English ===================== */
 // الترجمة بتصير على الشاشة بعد الرسم: كل نص عربي معروف بيتبدّل بالإنجليزي (أسماء الزبائن والأصناف بتضل زي ما هي)
 let LANG = (() => {
@@ -2558,8 +2558,22 @@ function docSeriesGuess(rec) {
 function docNextNo(key, series, accountId) {
   let max = 0;
   (DB[key] || []).forEach((x) => { if (x.accountId === accountId && docSeriesOf(key, x) === series && x.no > max) max = x.no; });
-  if (REP_MODE) max = Math.max(max, Number(repSeriesMax()[series]) || 0);
+  if (REP_MODE) {
+    max = Math.max(max, Number(repSeriesMax()[series]) || 0);
+    // إذا الصفحة كانت بالخلفية أو في صفحة ثانية مفتوحة، البيانات اللي بالذاكرة ممكن تكون قديمة:
+    // منشوف كمان آخر نسخة محفوظة على الجهاز وقائمة الحركات اللي بدها تنبعت، عشان ما نرجع لرقم قديم
+    try {
+      (loadKey(key, []) || []).forEach((x) => { if (x && docSeriesOf(key, x) === series && Number(x.no) > max) max = Number(x.no); });
+      repOutbox().forEach((o) => { if (o && o.t === "add" && o.key === key && o.rec && docSeriesOf(key, o.rec) === series && Number(o.rec.no) > max) max = Number(o.rec.no); });
+    } catch (e) {}
+  }
   return max + 1;
+}
+// الرقم اللي انطبع على ورقة المندوب، إذا دفتر اضطر يغيّره لأنه كان مستعمل (مثلاً مندوبين طلّعوا نفس الرقم)
+function repPaperNo(rec, key) {
+  if (!rec || !rec.repNo || Number(rec.repNo) === Number(rec.no)) return "";
+  const series = key ? docSeriesOf(key, rec) : docSeriesGuess(rec);
+  return `${DOC_SERIES[series][typeof LANG !== "undefined" && LANG === "en" ? "en" : "ar"]}-${rec.repNo}`;
 }
 // بيعطي رقم لكل المستندات القديمة اللي ما إلها رقم، حسب التاريخ (الأقدم أول)
 function ensureDocNumbers() {
@@ -4144,7 +4158,7 @@ function renderSalesInvoiceListInner() {
   if (q) {
     filtered = sales.filter((s) => {
       const cust = s.customerId ? (customers.find((c) => c.id === s.customerId) || {}).name : "عميل نقدي";
-      return shortId(s.id).toLowerCase().includes(q) || docNo(s, "sales").toLowerCase().includes(q) || String(s.no || "") === q || (s.invoiceNo || "").toLowerCase().includes(q) || normName(cust).includes(normName(q)) || String(s.total).includes(q);
+      return shortId(s.id).toLowerCase().includes(q) || docNo(s, "sales").toLowerCase().includes(q) || String(s.no || "") === q || (s.repNo && (String(s.repNo) === q || repPaperNo(s, "sales").toLowerCase().includes(q))) || (s.invoiceNo || "").toLowerCase().includes(q) || normName(cust).includes(normName(q)) || String(s.total).includes(q);
     });
   }
   const chips = nameChipsHtml(q, customers.map((c) => c.name), "salesInvoiceQuery", "sales-invoice-search", "sales-invoice-list", "renderSalesInvoiceListInner");
@@ -4157,7 +4171,7 @@ function renderSalesInvoiceListInner() {
     const label = s.isReturn ? "🔄 مرتجع" : s.quick ? "🧾 فاتورة سريعة" : "فاتورة";
     const noSuffix = s.quick && s.invoiceNo ? ` (${esc(s.invoiceNo)})` : "";
     return `<div class="list-row">
-      <div class="flex1"><div class="truncate" style="font-size:12.5px;">${label} <bdi>${docNo(s, "sales")}</bdi>${noSuffix} · ${s.quick ? "بدون أصناف" : s.items.length + " صنف"} ${s.payType === "credit" && !s.isReturn ? "· آجل" : ""}${s.editedAt ? " · ✏️ معدّلة" : ""}${cust ? " · " + esc(cust) : ""}${s.repId ? ' · <span style="color:#2f5233;font-weight:700;">🚚 ' + esc(repNameOf(s.repId)) + '</span>' : ""}</div><div class="mono row-sub">${fmtDateTime(s.ts)}</div></div>
+      <div class="flex1"><div class="truncate" style="font-size:12.5px;">${label} <bdi>${docNo(s, "sales")}</bdi>${repPaperNo(s, "sales") ? ` <span style="color:var(--inkSoft);">(بورقة المندوب <bdi>${esc(repPaperNo(s, "sales"))}</bdi>)</span>` : ""}${noSuffix} · ${s.quick ? "بدون أصناف" : s.items.length + " صنف"} ${s.payType === "credit" && !s.isReturn ? "· آجل" : ""}${s.editedAt ? " · ✏️ معدّلة" : ""}${cust ? " · " + esc(cust) : ""}${s.repId ? ' · <span style="color:#2f5233;font-weight:700;">🚚 ' + esc(repNameOf(s.repId)) + '</span>' : ""}</div><div class="mono row-sub">${fmtDateTime(s.ts)}</div></div>
       <span class="mono" style="font-weight:700;">${fmt(s.total)}</span>
       <button class="icon-btn" style="color:var(--green);" onclick="printSale('${s.id}')">🖨</button>
       ${REP_MODE || s.isReturn ? "" : `<button class="icon-btn" style="color:var(--inkSoft);" onclick="startEditSale('${s.id}')">✎</button>
@@ -4705,7 +4719,7 @@ function renderPurchaseInvoiceListInner() {
   if (q) {
     filtered = purchases.filter((p) => {
       const sup = p.supplierId ? (suppliers.find((s) => s.id === p.supplierId) || {}).name : "";
-      return shortId(p.id).toLowerCase().includes(q) || docNo(p, "purchases").toLowerCase().includes(q) || String(p.no || "") === q || (p.invoiceNo || "").toLowerCase().includes(q) || normName(sup).includes(normName(q)) || String(p.total).includes(q);
+      return shortId(p.id).toLowerCase().includes(q) || docNo(p, "purchases").toLowerCase().includes(q) || String(p.no || "") === q || (p.repNo && (String(p.repNo) === q || repPaperNo(p, "purchases").toLowerCase().includes(q))) || (p.invoiceNo || "").toLowerCase().includes(q) || normName(sup).includes(normName(q)) || String(p.total).includes(q);
     });
   }
   const chips = nameChipsHtml(q, suppliers.map((c) => c.name), "purchaseInvoiceQuery", "purchase-invoice-search", "purchase-invoice-list", "renderPurchaseInvoiceListInner");
@@ -4718,7 +4732,7 @@ function renderPurchaseInvoiceListInner() {
     const label = p.isReturn ? "🔄 مرتجع" : p.quick ? "🧾 فاتورة سريعة" : "فاتورة";
     const noSuffix = p.quick && p.invoiceNo ? ` (${esc(p.invoiceNo)})` : "";
     return `<div class="list-row" onclick="openInvoiceDetail('purchase','${p.id}')" style="cursor:pointer;">
-      <div class="flex1"><div class="truncate" style="font-size:12.5px;">${label} <bdi>${docNo(p, "purchases")}</bdi>${noSuffix} · ${p.quick ? "بدون أصناف" : p.items.length + " صنف"} ${p.payType === "credit" && !p.isReturn ? "· آجل" : ""}${sup ? " · " + esc(sup) : ""}</div><div class="mono row-sub">${fmtDateTime(p.ts)}</div></div>
+      <div class="flex1"><div class="truncate" style="font-size:12.5px;">${label} <bdi>${docNo(p, "purchases")}</bdi>${repPaperNo(p, "purchases") ? ` <span style="color:var(--inkSoft);">(بورقة المندوب <bdi>${esc(repPaperNo(p, "purchases"))}</bdi>)</span>` : ""}${noSuffix} · ${p.quick ? "بدون أصناف" : p.items.length + " صنف"} ${p.payType === "credit" && !p.isReturn ? "· آجل" : ""}${sup ? " · " + esc(sup) : ""}</div><div class="mono row-sub">${fmtDateTime(p.ts)}</div></div>
       <span class="mono" style="font-weight:700;">${fmt(p.total)}</span>
       <button class="icon-btn" style="color:var(--green);" onclick="event.stopPropagation();printPurchase('${p.id}')">🖨</button>
       ${!p.isReturn ? `<button class="icon-btn" style="color:var(--inkSoft);" onclick="event.stopPropagation();startEditPurchase('${p.id}')">✎</button>` : ``}
@@ -8459,6 +8473,7 @@ async function repFlush() {
   const out = repOutbox();
   if (!out.some((o) => !o.sent)) return;
   repFlushing = true;
+  const sentNow = {};
   try {
     const col = db.collection("daftar_accounts").doc(meta.linkId).collection("repInbox");
     for (const op of out) {
@@ -8466,11 +8481,17 @@ async function repFlush() {
       const payload = JSON.parse(JSON.stringify({ ...op, sent: null, repEmail: meta.email, repId: meta.repId, accountId: meta.accountId }));
       delete payload.sent;
       await col.doc(op.id).set(payload);
-      op.sent = true; op.sentAt = Date.now();
+      sentNow[op.id] = Date.now();
     }
   } catch (e) { console.error("rep flush failed", e); }
-  repSetOutbox(out);
+  // مهم: الإرسال ممكن ياخذ وقت (نت ضعيف). بهالوقت ممكن تنضاف فاتورة جديدة لقائمة "بدها تنبعت".
+  // فبدل ما نرجّع النسخة القديمة من القائمة (ونمسح الفاتورة الجديدة)، بنقرا القائمة الحالية وبنعلّم بس اللي انبعت.
+  const cur = repOutbox();
+  cur.forEach((o) => { if (sentNow[o.id] && !o.sent) { o.sent = true; o.sentAt = sentNow[o.id]; } });
+  repSetOutbox(cur);
   repFlushing = false;
+  // إذا انضاف إشي جديد وإحنا بنبعت، منبعته هلأ بدل ما يستنى
+  if (Object.keys(sentNow).length && cur.some((o) => !o.sent)) setTimeout(repFlush, 500);
   if (REP_MODE) bgRender();
 }
 function repApplyView(v) {
@@ -9106,7 +9127,7 @@ function repApplyOp(op, rep, force) {
     rec.repId = rep.id;
     const series = docSeriesOf(key, rec);
     const used = DB[key].some((x) => x.accountId === acc && docSeriesOf(key, x) === series && x.no === rec.no);
-    if (!rec.no || used) rec.no = docNextNo(key, series, acc);
+    if (!rec.no || used) { if (rec.no && used && !rec.repNo) rec.repNo = rec.no; rec.no = docNextNo(key, series, acc); }
   }
   if (key === "products") rec.cost = Number(rec.cost) || 0;
   DB[key] = [rec, ...DB[key]];
@@ -9321,6 +9342,24 @@ function deleteRepAccount(id) {
 if (REP_MODE) {
   window.addEventListener("online", () => repFlush());
   setInterval(() => repFlush(), 30000);
+  // إذا في صفحة دفتر ثانية مفتوحة على نفس الجوال، أو الصفحة كانت بالخلفية فترة:
+  // البيانات اللي بالذاكرة بتصير قديمة (أرقام فواتير وكميات). بنرجع نقرا آخر نسخة محفوظة على الجهاز.
+  var repLocalRefreshT = null;
+  var repRefreshFromLocal = function () {
+    clearTimeout(repLocalRefreshT);
+    repLocalRefreshT = setTimeout(() => {
+      try {
+        if (loadKey("accounts", null) === null) return;
+        const m = repMeta(); if (!m) return;
+        bootDB();
+        state.activeAccountId = m.accountId;
+        bgRender();
+      } catch (e) { console.error("rep local refresh failed", e); }
+    }, 120);
+  };
+  window.addEventListener("storage", (e) => { if (!e || !e.key || String(e.key).startsWith(LS_PREFIX)) repRefreshFromLocal(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { repRefreshFromLocal(); repFlush(); } });
+  window.addEventListener("pageshow", (e) => { if (e && e.persisted) repRefreshFromLocal(); });
 }
 
 
