@@ -136,7 +136,7 @@
 const REP_MODE = (() => { try { return localStorage.getItem("daftar__repMode") || ""; } catch (e) { return ""; } })();
 const LS_PREFIX = REP_MODE ? "daftarrep_" : "daftar_";
 // رقم النسخة — لازم يطابق محتوى ملف version.txt. لما يختلفوا، البرنامج بيحدّث حاله تلقائيًا.
-const APP_BUILD = "2026-12-21-1";
+const APP_BUILD = "2026-12-21-2";
 /* ===================== اللغة: عربي / English ===================== */
 // الترجمة بتصير على الشاشة بعد الرسم: كل نص عربي معروف بيتبدّل بالإنجليزي (أسماء الزبائن والأصناف بتضل زي ما هي)
 let LANG = (() => {
@@ -1844,6 +1844,7 @@ function cloudListenToAccount(accountId) {
   }, (e) => console.error("cloud listen failed (account)", e));
   // الدفاتر الصغيرة: بيوصلنا بس اللي تغيّر
   const u2 = col.where("acc", "==", accountId).onSnapshot((snap) => {
+    if (!REP_MODE && !(snap.metadata && snap.metadata.fromCache)) costOneTimeFixSoon(accountId);
     const known = cloudKnownGet(accountId); const pend = CLOUD_PENDING_SIGS[accountId] || {};
     const changed = snap.docChanges().filter((c) => c.type !== "removed").map((c) => c.doc.data())
       .filter((pd) => { if (!pd || !pd.part) return false; const sg = cloudPartSig(pd.d || {}); return sg !== known[pd.part] && sg !== pend[pd.part]; });
@@ -3748,6 +3749,7 @@ function renderHome() {
       <div class="stat-card"><div class="stat-label"><span>رصيد الصندوق</span><span>💵</span></div><div class="stat-value" style="color:${cb < 0 ? "var(--stamp)" : "var(--green)"}">${fmt(cb)} ${esc(settings.currency)}</div></div>
       <div class="stat-card"><div class="stat-label"><span>تنبيه مخزون</span><span>⚠️</span></div><div class="stat-value" style="color:${lowStock ? "var(--stamp)" : "var(--inkSoft)"}">${lowStock}</div></div>
     </div>
+    ${costReviewHomeHtml()}
     ${(() => { const n = repPendingEditsAll().length; if (!n) return "";
       return `<div class="card" style="padding:12px 14px;margin-bottom:14px;border:1.5px solid var(--gold);background:var(--goldLight);cursor:pointer;" onclick="goScreen('reps')">
         <div class="row-title">✏️ في ${n} تعديل فاتورة من المناديب بانتظار موافقتك</div>
@@ -9132,12 +9134,143 @@ function repApplyOp(op, rep, force) {
   if (key === "products") rec.cost = Number(rec.cost) || 0;
   DB[key] = [rec, ...DB[key]];
   persist(key);
+  if (key === "purchases") { try { repApplyPurchaseCost(rec, acc); } catch (e) { console.error("rep purchase cost failed", e); } }
   if (key === "customers") {
     const reps = loadKey("reps", []) || [];
     const ri = reps.findIndex((r) => r.id === rep.id);
     if (ri > -1 && !(reps[ri].customerIds || []).includes(rec.id)) { reps[ri] = { ...reps[ri], customerIds: [...(reps[ri].customerIds || []), rec.id] }; saveKey("reps", reps); }
   }
   return true;
+}
+/* ===== تكلفة الأصناف من مشتريات المناديب (نسخة 2026-12-21-2) =====
+   شراء الإدارة بيحدّث تكلفة الصنف (متوسط مرجّح). شراء المندوب كان بيزيد الكمية بس، فالتكلفة بتضل قديمة والربح بيطلع غلط.
+   هلأ: لما توصل فاتورة شراء المندوب على المحل الرئيسي، التكلفة بتتحدث لحالها بنفس طريقة الإدارة.
+   إذا التكلفة الجديدة بعيدة كثير عن القديمة (غالباً سعر كرتونة بدل حبة) ما بنغيّرها: بتطلع بقائمة "تكاليف بدها مراجعة" وصاحب الشركة بيقرر.
+   costOkFor على الصنف = رقم فاتورة الشراء اللي اعتمدنا تكلفتها أو قررنا نتركها، عشان ما ترجع تطلع بالقائمة. */
+var COST_JUMP_MAX = 1.5;
+function fmtCost(n) { return String(+(Number(n) || 0).toFixed(3)); }
+function costJumpBig(oldCost, newCost) { const oc = Number(oldCost) || 0, nc = Number(newCost) || 0; if (oc <= 0 || nc <= 0) return false; return nc > oc * COST_JUMP_MAX || nc < oc / COST_JUMP_MAX; }
+function repApplyPurchaseCost(rec, acc) {
+  if (!rec || rec.isReturn || rec.retSeries || rec.destWarehouseId) return;
+  let changed = false;
+  (rec.items || []).forEach((it) => {
+    const nc = Number(it.cost) || 0, q = Number(it.qty) || 0;
+    if (nc <= 0 || q <= 0) return;
+    const i = (DB.products || []).findIndex((p) => p.id === it.productId && p.accountId === acc);
+    if (i === -1) return;
+    const p = DB.products[i]; const oc = Number(p.cost) || 0;
+    if (costJumpBig(oc, nc)) return; // فرق كبير: بيطلع بقائمة المراجعة وما بنغيّر إشي
+    // حركة زيادة الكمية من المندوب بتوصل قبل فاتورة الشراء، فالكمية الحالية فيها كمية الشراء
+    const cost = oc > 0 ? weightedAvgCost((Number(p.stock) || 0) - q, oc, q, nc) : nc;
+    DB.products[i] = { ...p, cost, costOkFor: rec.id };
+    changed = true;
+  });
+  if (changed) persist("products");
+}
+// الأصناف اللي آخر شراء إلها كان من مندوب وتكلفته غير تكلفة الصنف، وما حدا راجعها
+function costReviewList() {
+  const repName = Object.fromEntries(repsForActiveAccount().map((r) => [r.id, r.name]));
+  const last = {};
+  scoped("purchases").forEach((pu) => {
+    if (pu.isReturn || pu.retSeries) return;
+    (pu.items || []).forEach((it) => { const l = last[it.productId]; if (!l || String(pu.ts) >= String(l.pu.ts)) last[it.productId] = { pu, it }; });
+  });
+  const out = [];
+  scoped("products").forEach((p) => {
+    const l = last[p.id]; if (!l) return;
+    const pu = l.pu;
+    if (!pu.repId || pu.destWarehouseId || p.costOkFor === pu.id) return;
+    const nc = Number(l.it.cost) || 0, oc = Number(p.cost) || 0;
+    if (nc <= 0 || Math.abs(nc - oc) <= Math.max(0.005, oc * 0.005)) return;
+    out.push({ p, pu, nc, oc, qty: Number(l.it.qty) || 0, rep: repName[pu.repId] || "مندوب", big: costJumpBig(oc, nc) });
+  });
+  return out.sort((a, b) => (a.big === b.big ? String(b.pu.ts).localeCompare(String(a.pu.ts)) : a.big ? 1 : -1));
+}
+function costReviewApply(ids, useNew) {
+  const m = Object.fromEntries(costReviewList().map((x) => [x.p.id, x]));
+  let n = 0;
+  const products = scoped("products").map((p) => { const x = m[p.id]; if (!x || !ids.includes(p.id)) return p; n++; return { ...p, cost: useNew ? x.nc : p.cost, costOkFor: x.pu.id }; });
+  if (!n) return;
+  persistScoped("products", products);
+  flash(useNew ? `✅ تعدّلت تكلفة ${n} صنف` : "تمام، التكلفة القديمة ضلت زي ما هي");
+  render();
+}
+function costReviewAccept(pid) { costReviewApply([pid], true); }
+function costReviewKeep(pid) { costReviewApply([pid], false); }
+function costReviewAcceptNormal() {
+  const ids = costReviewList().filter((x) => !x.big).map((x) => x.p.id);
+  if (!ids.length) return;
+  if (!confirm(`تعتمد سعر آخر شراء كتكلفة لـ ${ids.length} صنف؟ (الأصناف اللي فرقها كبير بتضل لحالها تراجعها)`)) return;
+  costReviewApply(ids, true);
+}
+// تصليح لمرة وحدة لكل حساب (نسخة 2026-12-21-2): الأصناف اللي آخر شراء إلها كان من مندوب وتكلفتها ضلت قديمة.
+// بنحسب التكلفة الوسطية: الرصيد قبل الشراء = الرصيد الحالي - كمية الشراء + اللي انباع بعده.
+// الأصناف اللي فرقها كبير (غالباً كرتونة بدل حبة) تكلفتها بتضل زي ما هي.
+// بيشتغل بس بعد ما توصل نسخة السحابة من السيرفر، عشان ما نكتب على الجوال فوق بيانات أحدث.
+var COST_FIX_KEY = "costFix20261221";
+function costOneTimeFix(accountId) {
+  if (REP_MODE || !accountId || accountId !== state.activeAccountId) return "skip";
+  if (cloudRescueHold || cloudApplyingRemote || pendingCloudSnapshots.length) return "later";
+  if ((state.cart && state.cart.length) || (state.pcart && state.pcart.length) || state.modal) return "later";
+  const done = loadKey(COST_FIX_KEY, {}) || {};
+  if (done[accountId]) return "done";
+  const sales = scoped("sales");
+  const upd = {};
+  const all = costReviewList();
+  // الفرق الكبير: التكلفة بتضل زي ما هي، بس ما بنرجع نطلّعها بالتنبيه (صاحب الشركة بيصلحها من الصنف إذا بده)
+  all.filter((x) => x.big).forEach((x) => { upd[x.p.id] = { keep: true, ok: x.pu.id }; });
+  all.filter((x) => !x.big).forEach((x) => {
+    let sold = 0;
+    sales.forEach((s) => { if (String(s.ts) > String(x.pu.ts)) (s.items || []).forEach((it) => { if (it.productId === x.p.id) sold += Number(it.qty) || 0; }); });
+    const pre = (Number(x.p.stock) || 0) - x.qty + sold;
+    upd[x.p.id] = { cost: pre > 0 && x.oc > 0 ? (pre * x.oc + x.qty * x.nc) / (pre + x.qty) : x.nc, ok: x.pu.id };
+  });
+  done[accountId] = Date.now();
+  saveKey(COST_FIX_KEY, done);
+  const n = Object.values(upd).filter((u) => !u.keep).length;
+  if (!Object.keys(upd).length) return "none";
+  persistScoped("products", scoped("products").map((p) => { const u = upd[p.id]; if (!u) return p; return u.keep ? { ...p, costOkFor: u.ok } : { ...p, cost: u.cost, costOkFor: u.ok }; }));
+  if (!n) return "none";
+  bgFlash(`✅ تصلّحت تكلفة ${n} صنف من مشتريات المناديب (التكلفة الوسطية)`);
+  bgRender();
+  return "fixed:" + n;
+}
+var costFixTimer = null;
+function costOneTimeFixSoon(accountId, tries) {
+  clearTimeout(costFixTimer);
+  costFixTimer = setTimeout(() => {
+    let r = "skip";
+    try { r = costOneTimeFix(accountId); } catch (e) { console.error("cost fix failed", e); }
+    if (r === "later" && (tries || 0) < 60) costOneTimeFixSoon(accountId, (tries || 0) + 1);
+  }, tries ? 5000 : 2000);
+}
+function costReviewToggle() { state.costReviewOpen = !state.costReviewOpen; render(); }
+function costReviewHomeHtml() {
+  if (REP_MODE) return "";
+  const n = costReviewList().length; if (!n) return "";
+  return `<div class="card" style="padding:12px 14px;margin-bottom:14px;border:1.5px solid var(--gold);background:var(--goldLight);cursor:pointer;" onclick="state.costReviewOpen=true;goScreen('reps')">
+    <div class="row-title">💲 في ${n} صنف تكلفته بدها مراجعة من مشتريات المناديب</div>
+    <div class="row-sub">الربح بينحسب على تكلفة الصنف، فإذا التكلفة قديمة الربح بيطلع غلط. اكبس عشان تراجعها.</div></div>`;
+}
+function costReviewHtml() {
+  const list = costReviewList(); if (!list.length) return "";
+  const normal = list.filter((x) => !x.big).length;
+  let h = `<div class="card" style="padding:12px 14px;margin-bottom:14px;border:1.5px solid var(--gold);background:var(--goldLight);">
+    <div class="row-title" style="margin-bottom:4px;">💲 تكاليف أصناف بدها مراجعة: ${list.length}</div>
+    <div class="row-sub">آخر شراء لهالأصناف كان من مندوب بسعر غير تكلفة الصنف. اعتمد السعر الجديد أو خلّي القديم.</div>
+    <button class="btn btn-ghost btn-block" style="margin-top:8px;padding:8px;" onclick="costReviewToggle()">${state.costReviewOpen ? "إخفاء القائمة" : "اعرض القائمة"}</button>`;
+  if (state.costReviewOpen) {
+    if (normal) h += `<button class="btn btn-green btn-block" style="margin-top:8px;padding:8px;" onclick="costReviewAcceptNormal()">✅ اعتمد كل اللي فرقها عادي (${normal})</button>`;
+    h += list.map((x) => `<div style="background:var(--paper);border-radius:10px;padding:10px;margin-top:8px;">
+      <div class="row-title" style="font-size:13.5px;">${esc(x.p.name)}</div>
+      <div class="row-sub">تكلفته الحالية <span class="mono">${fmtCost(x.oc)}</span> · ${esc(x.rep)} اشتراه <bdi>${esc(docNo(x.pu, "purchases"))}</bdi> (${fmtDate(x.pu.ts)}) بـ <strong class="mono">${fmtCost(x.nc)}</strong> × <span class="mono">${fmtCost(x.qty)}</span></div>
+      ${x.big ? `<div style="font-size:12px;margin-top:4px;color:var(--stamp);">⚠️ الفرق كبير، تأكد إنه نفس الوحدة (حبة أو كرتونة) قبل ما تعتمده.</div>` : ""}
+      <div class="row-flex" style="gap:8px;margin-top:8px;">
+        <button class="btn btn-green flex1" style="padding:8px;" onclick="costReviewAccept('${x.p.id}')">✅ اعتمد ${fmtCost(x.nc)}</button>
+        <button class="btn btn-ghost flex1" style="padding:8px;" onclick="costReviewKeep('${x.p.id}')">خلّي ${fmtCost(x.oc)}</button>
+      </div></div>`).join("");
+  }
+  return h + `</div>`;
 }
 async function repRemoveCloud(email) {
   const db = cloudInit(); const linkId = cloudGetLinkId();
@@ -9262,7 +9395,7 @@ function renderRepsScreen() {
   const myRepIds = new Set(reps.map((r) => r.id));
   const pendingHand = (loadKey("cashHandovers", []) || []).filter((h) => myRepIds.has(h.repId) && h.status === "pending");
   const whs = scoped("warehouses");
-  let html = repPendingEditsHtml() + `<button class="btn btn-ghost btn-block" style="margin-bottom:10px;" onclick="repPullInboxNow(this)">🔄 استلم حركات المناديب الآن</button>`;
+  let html = repPendingEditsHtml() + costReviewHtml() + `<button class="btn btn-ghost btn-block" style="margin-bottom:10px;" onclick="repPullInboxNow(this)">🔄 استلم حركات المناديب الآن</button>`;
   if (state.repRulesMissing) {
     html += `<div class="card" style="padding:14px;margin-bottom:14px;border:2px solid var(--stamp);background:var(--stampLight);">
       <div class="row-title" style="color:var(--stamp);margin-bottom:6px;">⚠️ لازم تحدّث قواعد الحماية بـ Firebase</div>
