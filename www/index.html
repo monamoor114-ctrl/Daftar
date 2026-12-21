@@ -136,7 +136,7 @@
 const REP_MODE = (() => { try { return localStorage.getItem("daftar__repMode") || ""; } catch (e) { return ""; } })();
 const LS_PREFIX = REP_MODE ? "daftarrep_" : "daftar_";
 // رقم النسخة — لازم يطابق محتوى ملف version.txt. لما يختلفوا، البرنامج بيحدّث حاله تلقائيًا.
-const APP_BUILD = "2026-12-21-2";
+const APP_BUILD = "2026-12-21-3";
 /* ===================== اللغة: عربي / English ===================== */
 // الترجمة بتصير على الشاشة بعد الرسم: كل نص عربي معروف بيتبدّل بالإنجليزي (أسماء الزبائن والأصناف بتضل زي ما هي)
 let LANG = (() => {
@@ -2957,11 +2957,14 @@ function resumeInvoiceDraft(kind) {
     state.cart = d.cart || [];
     state.saleForm = Object.assign({ customerId: "", payType: "cash", paidNow: "", quickMode: false, invoiceNo: "", quickTotal: "", photo: null }, d.saleForm || {});
     state._checkRows = d.checkRows || []; state.editingSaleId = null;
+    // جوال المندوب: المسودة بترجع بعد ما الصفحة تنسكّر، فلازم نرجّع اسم المندوب وسيارته (وإلا الفاتورة بتنحفظ بدون اسمه وبتختفي من قائمته)
+    if (REP_MODE) { const r = currentRep(); if (r) { state._activeRepId = r.id; state._repLockedWarehouse = true; if (!state.saleForm.sourceWarehouseId && r.warehouseId !== "__main__") state.saleForm.sourceWarehouseId = r.warehouseId; } }
     state.modal = { type: "saleCart" };
   } else {
     state.pcart = d.pcart || [];
     state.purchaseForm = Object.assign({ supplierId: "", payType: "cash", paidNow: "", quickMode: false, invoiceNo: "", quickTotal: "", photo: null }, d.purchaseForm || {});
     state.editingPurchaseId = null;
+    if (REP_MODE) { const r = currentRep(); if (r) { state._activeRepId = r.id; state._repLockedPurchaseWarehouse = true; if (!state.purchaseForm.destWarehouseId && r.warehouseId !== "__main__") state.purchaseForm.destWarehouseId = r.warehouseId; } }
     state.modal = { type: "purchaseCart" };
   }
   render();
@@ -4558,7 +4561,7 @@ function completeSale() {
       const newProducts = products.map((p) => { const it = state.cart.find((c) => c.productId === p.id); return it ? { ...p, stock: p.stock - it.qty } : p; });
       persistScoped("products", newProducts);
     }
-    sale = { id: uid(), ts: new Date().toISOString(), customerId, items: state.cart.map((c) => ({ productId: c.productId, name: c.name, price: c.price, qty: c.qty })), subtotal, tax, discount, total, paidNow: paidNum, payType: isCheck ? "credit" : payType, checkPayment: isCheck, sourceWarehouseId: sourceWarehouseId || undefined, repId: state._activeRepId || undefined };
+    sale = { id: uid(), ts: new Date().toISOString(), customerId, items: state.cart.map((c) => ({ productId: c.productId, name: c.name, price: c.price, qty: c.qty })), subtotal, tax, discount, total, paidNow: paidNum, payType: isCheck ? "credit" : payType, checkPayment: isCheck, sourceWarehouseId: sourceWarehouseId || undefined, repId: state._activeRepId || (REP_MODE && currentRep() ? currentRep().id : undefined) };
     addScoped("sales", sale);
     if (REP_MODE || state._activeRepId) state._repLastPrint = { kind: "sale", id: sale.id };
     if (settings.autoPrintSale) {
@@ -4947,7 +4950,7 @@ function completePurchase() {
     } else {
       persistScoped("products", products.map((p) => { const it = state.pcart.find((c) => c.productId === p.id); return it ? { ...p, stock: p.stock + it.qty, cost: weightedAvgCost(p.stock, p.cost, it.qty, it.cost) } : p; }));
     }
-    const purchase = { id: uid(), ts: new Date().toISOString(), supplierId, items: state.pcart.map((c) => ({ productId: c.productId, name: c.name, cost: c.cost, qty: c.qty })), total, paidNow: paidNum, payType, destWarehouseId: destWarehouseId || undefined, repId: state._activeRepId || undefined, repCash: REP_MODE ? true : undefined };
+    const purchase = { id: uid(), ts: new Date().toISOString(), supplierId, items: state.pcart.map((c) => ({ productId: c.productId, name: c.name, cost: c.cost, qty: c.qty })), total, paidNow: paidNum, payType, destWarehouseId: destWarehouseId || undefined, repId: state._activeRepId || (REP_MODE && currentRep() ? currentRep().id : undefined), repCash: REP_MODE ? true : undefined };
     addScoped("purchases", purchase);
     flash("تم تسجيل فاتورة الشراء");
   }
@@ -4980,7 +4983,7 @@ function completeQuickPurchase() {
     persistScoped("purchases", scoped("purchases").map((p) => (p.id === state.editingPurchaseId ? updated : p)));
     flash("تم تحديث فاتورة الشراء");
   } else {
-    const purchase = { id: uid(), ts: new Date().toISOString(), supplierId, items: [], quick: true, invoiceNo: state.purchaseForm.invoiceNo || "", photo: state.purchaseForm.photo || null, total, paidNow: paidNum, payType, repId: state._activeRepId || undefined, repCash: REP_MODE ? true : undefined };
+    const purchase = { id: uid(), ts: new Date().toISOString(), supplierId, items: [], quick: true, invoiceNo: state.purchaseForm.invoiceNo || "", photo: state.purchaseForm.photo || null, total, paidNow: paidNum, payType, repId: state._activeRepId || (REP_MODE && currentRep() ? currentRep().id : undefined), repCash: REP_MODE ? true : undefined };
     const saved = addScoped("purchases", purchase);
     if (!saved) {
       flash("❌ فشل حفظ الفاتورة! مساحة التخزين ممتلئة — جرب تشيل الصورة أو امسح صور فواتير قديمة");
@@ -8528,7 +8531,8 @@ function repApplyView(v) {
     REP_DATA_KEYS.forEach((k) => {
       const arr = ((v.data && v.data[k]) || []).map((x) => ({ ...x, accountId: acc }));
       const ids = new Set(arr.map((x) => x.id));
-      pending.filter((o) => o.t === "add" && o.key === k && o.rec && !ids.has(o.rec.id)).forEach((o) => arr.unshift({ ...o.rec, accountId: acc }));
+      // فاتورة بيع/شراء انحفظت على جوال المندوب بدون اسمه (من مسودة قبل التصليح): منحطّلها اسمه عشان تبين بقائمته وبالكاش اللي معه
+      pending.filter((o) => o.t === "add" && o.key === k && o.rec && !ids.has(o.rec.id)).forEach((o) => arr.unshift({ ...o.rec, ...((k === "sales" || k === "purchases") && !o.rec.repId && meta.repId ? { repId: meta.repId } : {}), accountId: acc }));
       if (k === "sales") (v.pendingEdits || []).forEach((pe) => { const i = arr.findIndex((x) => x.id === pe.id); if (i !== -1 && pe.rec) arr[i] = { ...arr[i], ...pe.rec, accountId: acc, _pendingApproval: true }; });
       pending.filter((o) => o.t === "upd" && o.key === k && o.rec).forEach((o) => { const i = arr.findIndex((x) => x.id === o.rec.id); if (i !== -1) arr[i] = { ...arr[i], ...o.rec, accountId: acc }; });
       if (k === "products") pending.filter((o) => o.t === "stock").forEach((o) => { const p = arr.find((x) => x.id === o.pid); if (p) p.stock = (Number(p.stock) || 0) + Number(o.d || 0); });
