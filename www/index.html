@@ -136,7 +136,7 @@
 const REP_MODE = (() => { try { return localStorage.getItem("daftar__repMode") || ""; } catch (e) { return ""; } })();
 const LS_PREFIX = REP_MODE ? "daftarrep_" : "daftar_";
 // رقم النسخة — لازم يطابق محتوى ملف version.txt. لما يختلفوا، البرنامج بيحدّث حاله تلقائيًا.
-const APP_BUILD = "2026-12-21-3";
+const APP_BUILD = "2026-12-22-1";
 /* ===================== اللغة: عربي / English ===================== */
 // الترجمة بتصير على الشاشة بعد الرسم: كل نص عربي معروف بيتبدّل بالإنجليزي (أسماء الزبائن والأصناف بتضل زي ما هي)
 let LANG = (() => {
@@ -2600,7 +2600,75 @@ function docNo(rec, key) {
   if (!rec) return "";
   const series = key ? docSeriesOf(key, rec) : docSeriesGuess(rec);
   const pre = DOC_SERIES[series][typeof LANG !== "undefined" && LANG === "en" ? "en" : "ar"];
-  return rec.no ? `${pre}-${rec.no}` : `#${shortId(rec.id)}`;
+  if (!rec.no) return `#${shortId(rec.id)}`;
+  // مستند مندوب: بنكتب حرف المندوب مع الرقم اللي على ورقته (ف-1252 لفادي، ي-1252 ليزن)
+  const rc = rec.repId ? repCodeOf(rec.repId) : "";
+  if (rc) { const n = rec.repNo || rec.no; return series === "S" ? `${rc}-${n}` : `${pre} ${rc}-${n}`; }
+  return `${pre}-${rec.no}`;
+}
+/* ===== حرف المندوب قبل رقم فواتيره (نسخة 2026-12-22-1) =====
+   المناديب كانوا يطلّعوا نفس الرقم (مثلاً فادي ويزن الاثنين ب-1252)، ودفتر كان يغيّر رقم واحد منهم من جوّا فتتلخبط الورق مع دفتر.
+   هلأ كل مستند مندوب بيبين بحرف المندوب والرقم اللي على ورقته: ف-1252 لفادي وي-1252 ليزن، وحتى الفواتير القديمة.
+   ما تغيّر ولا رقم ولا مبلغ محفوظ: الحرف بس بالعرض والبحث. الحرف بينحفظ على المندوب (code) عشان ما يتغير لو انضاف مندوب جديد. */
+var REP_CODE_RESERVED = ["ب", "ش", "ق", "ص", "ر"]; // حروف المستندات العادية، ما بنعطيها لمندوب لحالها
+function repNameLetters(name) {
+  let s0 = String(name || "").trim().replace(/[\u064B-\u0652\u0640]/g, "");
+  s0 = s0.replace(/^(أبو|ابو|إبو|ابـو)\s+/, "").replace(/^ال(?=\S\S)/, "");
+  const out = [];
+  for (const ch of Array.from(s0)) { if (/\s|\d|[-_.,()]/.test(ch)) continue; out.push("أإآٱ".includes(ch) ? "ا" : ch); }
+  return out;
+}
+function repCodeDerive(name) {
+  const L = repNameLetters(name);
+  if (!L.length) return "م";
+  if (REP_CODE_RESERVED.includes(L[0])) return L.length > 1 ? L[0] + L[1] : L[0] + "1";
+  return L[0];
+}
+// بيعطي كل مندوب حرف ثابت (أول حرف من اسمه)، وإذا مندوبين بنفس الحساب إلهم نفس الحرف: الثاني بياخذ أول حرفين، وإلا الحرف ورقم
+function ensureRepCodes() {
+  if (REP_MODE) return false;
+  const reps = loadKey("reps", []) || [];
+  if (!reps.length) return false;
+  let changed = false;
+  const byAcc = {};
+  reps.forEach((r) => { if (r && r.id) (byAcc[r.accountId] = byAcc[r.accountId] || []).push(r); });
+  Object.values(byAcc).forEach((list) => {
+    const taken = new Set(list.filter((r) => r.code).map((r) => r.code));
+    list.forEach((r) => {
+      if (r.code) return;
+      const L = repNameLetters(r.name);
+      const cands = [repCodeDerive(r.name)];
+      if (L.length >= 2) cands.push(L[0] + L[1]);
+      let code = cands.find((c) => !taken.has(c) && !REP_CODE_RESERVED.includes(c));
+      if (!code) { const base = cands[0]; let i = 2; while (taken.has(base + i)) i++; code = base + i; }
+      r.code = code; taken.add(code); changed = true;
+    });
+  });
+  if (changed) { saveKey("reps", reps); repCodeCache = null; }
+  return changed;
+}
+var repCodeCache = null;
+function repCodeOf(id) {
+  if (!id) return "";
+  const now = Date.now();
+  if (!repCodeCache || now - repCodeCache.at > 3000) {
+    const map = {};
+    (loadKey("reps", []) || []).forEach((r) => { if (r && r.id) map[r.id] = r.code || repCodeDerive(r.name); });
+    repCodeCache = { at: now, map };
+  }
+  return repCodeCache.map[id] || "";
+}
+// البحث برقم المستند: ف-1252 أو ف1252 أو 1252 (رقم ورقة المندوب)، وكمان الرقم القديم ب-1255 لو حدا كاتبه
+function docSearchHit(rec, key, q) {
+  if (!rec || !q) return false;
+  const norm = (x) => String(x || "").toLowerCase().replace(/[\s\-ـ]/g, "");
+  const qq = norm(q);
+  if (!qq) return false;
+  if (norm(docNo(rec, key)).includes(qq)) return true;
+  const isRepDoc = !!(rec.repId && repCodeOf(rec.repId));
+  if (String((isRepDoc ? (rec.repNo || rec.no) : rec.no) || "") === qq) return true;
+  if (isRepDoc && rec.no) { const series = key ? docSeriesOf(key, rec) : docSeriesGuess(rec); if (norm(`${DOC_SERIES[series].ar}-${rec.no}`) === qq || norm(`${DOC_SERIES[series].en}-${rec.no}`) === qq) return true; }
+  return false;
 }
 function addScoped(key, item) {
   if ((key === "sales" || key === "purchases" || key === "vouchers") && !item.no) item = { ...item, no: docNextNo(key, docSeriesOf(key, item), state.activeAccountId) };
@@ -4163,7 +4231,7 @@ function renderSalesInvoiceListInner() {
   if (q) {
     filtered = sales.filter((s) => {
       const cust = s.customerId ? (customers.find((c) => c.id === s.customerId) || {}).name : "عميل نقدي";
-      return shortId(s.id).toLowerCase().includes(q) || docNo(s, "sales").toLowerCase().includes(q) || String(s.no || "") === q || (s.repNo && (String(s.repNo) === q || repPaperNo(s, "sales").toLowerCase().includes(q))) || (s.invoiceNo || "").toLowerCase().includes(q) || normName(cust).includes(normName(q)) || String(s.total).includes(q);
+      return shortId(s.id).toLowerCase().includes(q) || docSearchHit(s, "sales", q) || (s.invoiceNo || "").toLowerCase().includes(q) || normName(cust).includes(normName(q)) || String(s.total).includes(q);
     });
   }
   const chips = nameChipsHtml(q, customers.map((c) => c.name), "salesInvoiceQuery", "sales-invoice-search", "sales-invoice-list", "renderSalesInvoiceListInner");
@@ -4176,7 +4244,7 @@ function renderSalesInvoiceListInner() {
     const label = s.isReturn ? "🔄 مرتجع" : s.quick ? "🧾 فاتورة سريعة" : "فاتورة";
     const noSuffix = s.quick && s.invoiceNo ? ` (${esc(s.invoiceNo)})` : "";
     return `<div class="list-row">
-      <div class="flex1"><div class="truncate" style="font-size:12.5px;">${label} <bdi>${docNo(s, "sales")}</bdi>${repPaperNo(s, "sales") ? ` <span style="color:var(--inkSoft);">(بورقة المندوب <bdi>${esc(repPaperNo(s, "sales"))}</bdi>)</span>` : ""}${noSuffix} · ${s.quick ? "بدون أصناف" : s.items.length + " صنف"} ${s.payType === "credit" && !s.isReturn ? "· آجل" : ""}${s.editedAt ? " · ✏️ معدّلة" : ""}${cust ? " · " + esc(cust) : ""}${s.repId ? ' · <span style="color:#2f5233;font-weight:700;">🚚 ' + esc(repNameOf(s.repId)) + '</span>' : ""}</div><div class="mono row-sub">${fmtDateTime(s.ts)}</div></div>
+      <div class="flex1"><div class="truncate" style="font-size:12.5px;">${label} <bdi>${docNo(s, "sales")}</bdi>${noSuffix} · ${s.quick ? "بدون أصناف" : s.items.length + " صنف"} ${s.payType === "credit" && !s.isReturn ? "· آجل" : ""}${s.editedAt ? " · ✏️ معدّلة" : ""}${cust ? " · " + esc(cust) : ""}${s.repId ? ' · <span style="color:#2f5233;font-weight:700;">🚚 ' + esc(repNameOf(s.repId)) + '</span>' : ""}</div><div class="mono row-sub">${fmtDateTime(s.ts)}</div></div>
       <span class="mono" style="font-weight:700;">${fmt(s.total)}</span>
       <button class="icon-btn" style="color:var(--green);" onclick="printSale('${s.id}')">🖨</button>
       ${REP_MODE || s.isReturn ? "" : `<button class="icon-btn" style="color:var(--inkSoft);" onclick="startEditSale('${s.id}')">✎</button>
@@ -4724,7 +4792,7 @@ function renderPurchaseInvoiceListInner() {
   if (q) {
     filtered = purchases.filter((p) => {
       const sup = p.supplierId ? (suppliers.find((s) => s.id === p.supplierId) || {}).name : "";
-      return shortId(p.id).toLowerCase().includes(q) || docNo(p, "purchases").toLowerCase().includes(q) || String(p.no || "") === q || (p.repNo && (String(p.repNo) === q || repPaperNo(p, "purchases").toLowerCase().includes(q))) || (p.invoiceNo || "").toLowerCase().includes(q) || normName(sup).includes(normName(q)) || String(p.total).includes(q);
+      return shortId(p.id).toLowerCase().includes(q) || docSearchHit(p, "purchases", q) || (p.invoiceNo || "").toLowerCase().includes(q) || normName(sup).includes(normName(q)) || String(p.total).includes(q);
     });
   }
   const chips = nameChipsHtml(q, suppliers.map((c) => c.name), "purchaseInvoiceQuery", "purchase-invoice-search", "purchase-invoice-list", "renderPurchaseInvoiceListInner");
@@ -4737,7 +4805,7 @@ function renderPurchaseInvoiceListInner() {
     const label = p.isReturn ? "🔄 مرتجع" : p.quick ? "🧾 فاتورة سريعة" : "فاتورة";
     const noSuffix = p.quick && p.invoiceNo ? ` (${esc(p.invoiceNo)})` : "";
     return `<div class="list-row" onclick="openInvoiceDetail('purchase','${p.id}')" style="cursor:pointer;">
-      <div class="flex1"><div class="truncate" style="font-size:12.5px;">${label} <bdi>${docNo(p, "purchases")}</bdi>${repPaperNo(p, "purchases") ? ` <span style="color:var(--inkSoft);">(بورقة المندوب <bdi>${esc(repPaperNo(p, "purchases"))}</bdi>)</span>` : ""}${noSuffix} · ${p.quick ? "بدون أصناف" : p.items.length + " صنف"} ${p.payType === "credit" && !p.isReturn ? "· آجل" : ""}${sup ? " · " + esc(sup) : ""}</div><div class="mono row-sub">${fmtDateTime(p.ts)}</div></div>
+      <div class="flex1"><div class="truncate" style="font-size:12.5px;">${label} <bdi>${docNo(p, "purchases")}</bdi>${noSuffix} · ${p.quick ? "بدون أصناف" : p.items.length + " صنف"} ${p.payType === "credit" && !p.isReturn ? "· آجل" : ""}${sup ? " · " + esc(sup) : ""}</div><div class="mono row-sub">${fmtDateTime(p.ts)}</div></div>
       <span class="mono" style="font-weight:700;">${fmt(p.total)}</span>
       <button class="icon-btn" style="color:var(--green);" onclick="event.stopPropagation();printPurchase('${p.id}')">🖨</button>
       ${!p.isReturn ? `<button class="icon-btn" style="color:var(--inkSoft);" onclick="event.stopPropagation();startEditPurchase('${p.id}')">✎</button>` : ``}
@@ -7331,7 +7399,7 @@ function printInvoice(p, kind) {
       <div style="display:flex;justify-content:space-between;font-size:12px;"><span>المدفوع</span><span>${fmt(p.paidNow)} ${esc(settings.currency)}</span></div>
       ${p.total - p.paidNow > 0 ? `<div style="display:flex;justify-content:space-between;font-weight:700;font-size:12px;"><span>المتبقي (آجل)</span><span>${fmt(p.total - p.paidNow)} ${esc(settings.currency)}</span></div>` : ""}
     </div>`;
-  showPrint(html, (isSale ? "فاتورة رقم " : "فاتورة شراء رقم ") + (p.no != null ? p.no : ""));
+  showPrint(html, (isSale ? "فاتورة رقم " : "فاتورة شراء رقم ") + (p.no != null ? (p.repId && repCodeOf(p.repId) ? docNo(p, isSale ? "sales" : "purchases") : p.no) : ""));
 }
 function printReturnInvoice(p, kind, settings) {
   const isSale = kind === "sale";
@@ -7349,7 +7417,7 @@ function printReturnInvoice(p, kind, settings) {
       <div style="display:flex;justify-content:space-between;font-weight:700;font-size:14px;"><span>مجموع المرتجع</span><span>${fmt(Math.abs(p.total))} ${cur}</span></div>
       <div style="display:flex;justify-content:space-between;font-size:12px;"><span>طريقة الإرجاع</span><span>${cash ? (isSale ? "رجّعنا المبلغ كاش" : "استلمنا المبلغ كاش") : (isSale ? "خصم من حساب العميل" : "خصم من حساب المورد")}</span></div>
     </div>`;
-  showPrint(html, (isSale ? "مرتجع مبيعات رقم " : "مرتجع مشتريات رقم ") + (p.no != null ? p.no : ""));
+  showPrint(html, (isSale ? "مرتجع مبيعات رقم " : "مرتجع مشتريات رقم ") + (p.no != null ? (p.repId && repCodeOf(p.repId) ? docNo(p, isSale ? "sales" : "purchases") : p.no) : ""));
 }
 function printSale(id) {
   const s = scoped("sales").find((x) => x.id === id);
@@ -7941,7 +8009,7 @@ function partyDetailHtml(kind, id) {
   const txs = (isCustomer ? scoped("sales").filter((s) => s.customerId === id) : scoped("purchases").filter((p) => p.supplierId === id));
   const vouchers = scoped("vouchers").filter((v) => v.partyKind === kind && v.partyId === id);
   const combined = [
-    ...txs.map((t) => ({ ts: t.ts, kind: "invoice", id: t.id, no: t.no, ...(Object.prototype.hasOwnProperty.call(t, "supplierId") ? { supplierId: t.supplierId } : {}), total: t.total, itemCount: t.items.length, isReturn: !!t.isReturn })),
+    ...txs.map((t) => ({ ts: t.ts, kind: "invoice", id: t.id, no: t.no, repId: t.repId, repNo: t.repNo, retSeries: t.retSeries, ...(Object.prototype.hasOwnProperty.call(t, "supplierId") ? { supplierId: t.supplierId } : {}), total: t.total, itemCount: t.items.length, isReturn: !!t.isReturn })),
     ...vouchers.map((v) => ({ ts: v.ts, kind: "voucher", id: v.id, amount: v.amount, desc: v.desc, method: v.method })),
   ].sort((a, b) => new Date(b.ts) - new Date(a.ts));
   return `<div class="modal-title-row"><h3>${esc(party.name)}</h3>
@@ -8782,7 +8850,7 @@ function buildRepView(rep, mergedOps) {
   return {
     v: 1, accountName: accObj.name || "",
     settings: { shopName: settings.shopName || "", currency: settings.currency || "دينار", taxRate: settings.taxRate || 0, autoPrintSale: false },
-    rep: { id: rep.id, name: rep.name, warehouseId: rep.warehouseId || "__main__", permissions: perms, customerIds: rep.customerIds || [] },
+    rep: { id: rep.id, name: rep.name, code: rep.code || repCodeDerive(rep.name), warehouseId: rep.warehouseId || "__main__", permissions: perms, customerIds: rep.customerIds || [] },
     data: { products, customers, suppliers, sales: sales.map(repStrip), vouchers: vouchers.map(repStrip), checks: [], purchases, warehouses, warehouseEntries },
     handovers, seriesMax, mergedOps: Array.from(new Set([...(rep.mergedOps || []), ...(mergedOps || [])])).slice(-400),
     pendingEdits: Object.entries(rep.pendingEdits || {}).filter(([, e]) => e && e.rec).map(([id, e]) => ({ id, rec: repStrip(e.rec) })),
@@ -8826,6 +8894,7 @@ var repPartsDenied = false;
 async function publishRepViews() {
   if (REP_MODE || cloudRescueHold) return;
   try { repReconcileHandovers(); } catch (e) {}
+  try { ensureRepCodes(); } catch (e) { console.error("rep codes failed", e); }
   const db = cloudInit(); const linkId = cloudGetLinkId();
   let u = null; try { u = window.firebase.auth().currentUser; } catch (e) {}
   if (!db || !linkId || !u || !navigator.onLine) return;
@@ -9420,7 +9489,7 @@ function renderRepsScreen() {
     const p = repPermissions(r);
     return `<div class="card" style="padding:12px;margin-bottom:12px;">
       <div class="flex-between" style="margin-bottom:6px;">
-        <div><div class="row-title">${esc(r.name)}</div><div class="row-sub" dir="ltr" style="text-align:right;">${esc(r.email || "— بدون إيميل (نظام قديم)")}</div><div class="row-sub">${repPlaceLabel(r)} <button class="btn btn-ghost" style="padding:2px 8px;font-size:11px;min-height:0;margin-right:4px;" onclick="changeRepPlace('${r.id}')">✏️ تغيير</button></div>${state._repPlaceEdit === r.id ? `<select style="margin-top:6px;font-size:13px;" onchange="setRepPlace('${r.id}', this.value)"><option value="">— اختار —</option><option value="__main__">🏪 المحل الرئيسي</option>${scoped("warehouses").map((w) => `<option value="${w.id}">🚚 ${esc(w.name)}</option>`).join("")}</select>` : ""}</div>
+        <div><div class="row-title">${esc(r.name)} <span class="row-sub" style="font-weight:600;">· حرف فواتيره: <bdi>${esc(repCodeOf(r.id))}</bdi></span></div><div class="row-sub" dir="ltr" style="text-align:right;">${esc(r.email || "— بدون إيميل (نظام قديم)")}</div><div class="row-sub">${repPlaceLabel(r)} <button class="btn btn-ghost" style="padding:2px 8px;font-size:11px;min-height:0;margin-right:4px;" onclick="changeRepPlace('${r.id}')">✏️ تغيير</button></div>${state._repPlaceEdit === r.id ? `<select style="margin-top:6px;font-size:13px;" onchange="setRepPlace('${r.id}', this.value)"><option value="">— اختار —</option><option value="__main__">🏪 المحل الرئيسي</option>${scoped("warehouses").map((w) => `<option value="${w.id}">🚚 ${esc(w.name)}</option>`).join("")}</select>` : ""}</div>
         <button class="icon-btn" style="color:var(--stamp);" onclick="deleteRepAccount('${r.id}')">🗑</button>
       </div>
       ${repTodayCardHtml(r)}
