@@ -136,7 +136,7 @@
 const REP_MODE = (() => { try { return localStorage.getItem("daftar__repMode") || ""; } catch (e) { return ""; } })();
 const LS_PREFIX = REP_MODE ? "daftarrep_" : "daftar_";
 // رقم النسخة — لازم يطابق محتوى ملف version.txt. لما يختلفوا، البرنامج بيحدّث حاله تلقائيًا.
-const APP_BUILD = "2026-12-22-1";
+const APP_BUILD = "2026-12-23-1";
 /* ===================== اللغة: عربي / English ===================== */
 // الترجمة بتصير على الشاشة بعد الرسم: كل نص عربي معروف بيتبدّل بالإنجليزي (أسماء الزبائن والأصناف بتضل زي ما هي)
 let LANG = (() => {
@@ -6967,7 +6967,7 @@ function showPrint(innerHtml, fileName) {
     </div>
     <div id="print-capture" style="font-family:'Courier New',monospace;background:#fff;color:#000;padding:8px;">${innerHtml}</div></div>`;
   el.scrollTop = 0;  // تسريع: وإنت بتشوف المعاينة، منجهّز صورة الفاتورة ومنتصل بالطابعة المحفوظة بالخلفية
-  if (!isAndroidPrintBridge() && navigator.bluetooth) setTimeout(btWarmUp, 250);
+  if (isAndroidPrintBridge() || navigator.bluetooth) setTimeout(btWarmUp, 250);
 }
 /* ===================== مشاركة كـ PDF (واتساب مباشرة) ===================== */
 // بياخد محتوى شاشة الطباعة، بيحوّله PDF باسم الشخص، وبيفتح قائمة المشاركة (واتساب/الملفات...).
@@ -7178,10 +7178,10 @@ async function printViaNativeBridge(btn) {
       if (!address) { btPrintStatus("ما تم اختيار طابعة."); return; }
     }
     btPrintStatus("جاري تجهيز الفاتورة…");
-    const canvas = await capturePrintRootCanvas();
-    const tsplBytes = canvasToTsplBytes(canvas);
+    const tsplBytes = await btPreparedBytes();
     const b64 = bytesToBase64(tsplBytes);
     btPrintStatus("جاري الطباعة على " + (localStorage.getItem("btPrinterName") || address) + " …");
+    await new Promise((r) => setTimeout(r, 30)); // خلّي الرسالة تبين قبل ما تبلش الطباعة
     const result = window.AndroidPrint.printBluetoothRaw(address, b64);
     if (result === "OK") btPrintStatus("✅ تم إرسال الفاتورة للطابعة");
     else btPrintStatus("❌ فشلت الطباعة: " + result + " — جرب 'تغيير الطابعة المحفوظة'.");
@@ -7272,6 +7272,7 @@ function btWarmUp() {
     prep.promise.catch(() => {});
     _btPrep = prep;
   }
+  if (isAndroidPrintBridge() || !navigator.bluetooth) return; // التطبيق المنزّل: بيتصل لحاله وقت الطباعة
   if (_btDevice && _btChar && _btDevice.gatt && _btDevice.gatt.connected) return;
   if (_btWarmConn || window._btSkipRemembered || !navigator.bluetooth.getDevices) return;
   let savedName = "";
@@ -7412,6 +7413,19 @@ async function btWriteFast(ch, bytes) {
   const t0 = Date.now();
   let i = 0, n = 0;
   const progress = () => { if (n % 10 === 0) btPrintStatus("جاري الطباعة… " + Math.round((i / total) * 100) + "%"); };
+  if (ch.properties.write && ch.properties.writeWithoutResponse && localStorage.getItem("btSafeSend") !== "1") {
+    // الأسرع (مجربة على XP-P322B): قطع 20 بايت بدون استلام، وكل 10 قطع وحدة مع استلام
+    // عشان الطابعة تلحق وما يضيع إشي. 20 بايت بتمشي مع أي بلوتوث.
+    const SIZE = 20, SYNC = 10;
+    while (i < total) {
+      const chunk = bytes.slice(i, i + SIZE);
+      if ((n + 1) % SYNC === 0 || i + SIZE >= total) await ch.writeValueWithResponse(chunk);
+      else await ch.writeValueWithoutResponse(chunk);
+      i += chunk.length; n++;
+      if (n % 20 === 0) btPrintStatus("جاري الطباعة… " + Math.round((i / total) * 100) + "%");
+    }
+    return { ms: Date.now() - t0, size: "20/10" };
+  }
   if (!ch.properties.write) {
     // قناة بدون استلام: قطع صغيرة مع استراحة (نفس الطريقة القديمة)
     while (i < total) {
