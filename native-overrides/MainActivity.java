@@ -116,6 +116,19 @@ public class MainActivity extends BridgeActivity {
         new String[] { Manifest.permission.BLUETOOTH_CONNECT }, 1002));
     }
 
+    // بيفتح صفحة إعدادات التطبيق (الأذونات) لو المستخدم رفض إذن البلوتوث
+    @JavascriptInterface
+    public void openAppSettings() {
+      runOnUiThread(() -> {
+        try {
+          Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", getPackageName(), null));
+          i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+          startActivity(i);
+        } catch (Exception ignored) {}
+      });
+    }
+
     @JavascriptInterface
     public void printReceipt() {
       runOnUiThread(() -> {

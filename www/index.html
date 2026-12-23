@@ -136,7 +136,7 @@
 const REP_MODE = (() => { try { return localStorage.getItem("daftar__repMode") || ""; } catch (e) { return ""; } })();
 const LS_PREFIX = REP_MODE ? "daftarrep_" : "daftar_";
 // رقم النسخة — لازم يطابق محتوى ملف version.txt. لما يختلفوا، البرنامج بيحدّث حاله تلقائيًا.
-const APP_BUILD = "2026-12-22-1";
+const APP_BUILD = "2026-12-23-1";
 /* ===================== اللغة: عربي / English ===================== */
 // الترجمة بتصير على الشاشة بعد الرسم: كل نص عربي معروف بيتبدّل بالإنجليزي (أسماء الزبائن والأصناف بتضل زي ما هي)
 let LANG = (() => {
@@ -6966,7 +6966,8 @@ function showPrint(innerHtml, fileName) {
       </div>
     </div>
     <div id="print-capture" style="font-family:'Courier New',monospace;background:#fff;color:#000;padding:8px;">${innerHtml}</div></div>`;
-  el.scrollTop = 0;
+  el.scrollTop = 0;  // تسريع: وإنت بتشوف المعاينة، منجهّز صورة الفاتورة ومنتصل بالطابعة المحفوظة بالخلفية
+  if (isAndroidPrintBridge() || navigator.bluetooth) setTimeout(btWarmUp, 250);
 }
 /* ===================== مشاركة كـ PDF (واتساب مباشرة) ===================== */
 // بياخد محتوى شاشة الطباعة، بيحوّله PDF باسم الشخص، وبيفتح قائمة المشاركة (واتساب/الملفات...).
@@ -7158,13 +7159,51 @@ function pickNativePrinter() {
   localStorage.setItem("btPrinterName", devices[idx].name || "");
   return devices[idx].address;
 }
+// شرح إذن البلوتوث بالتطبيق المنزّل: قبل رسالة أندرويد منقول شو يكبس، ولما يسمح بنكمّل الطباعة لحالها.
+// لو رفض (أو أندرويد ما عاد يسأل)، منعرض زر بيفتح إعدادات التطبيق مباشرة.
+function btAskNativePermission(btn) {
+  const st = document.getElementById("bt-print-status");
+  if (!st) return;
+  st.innerHTML = `<div style="background:#fff7e0;border:1px solid #c9a227;border-radius:10px;padding:10px;font-weight:700;line-height:1.7;">
+    عشان دفتر يطبع على الطابعة، الجوال رح يسألك عن إذن <b>«الأجهزة القريبة»</b> (البلوتوث).<br>بالرسالة اللي رح تطلع اكبس <b>«سماح»</b>.
+    <button class="btn btn-gold btn-block" style="margin-top:8px;" onclick="btRequestNativePermission()">تمام، كمّل</button></div>`;
+}
+function btRequestNativePermission() {
+  try { window.AndroidPrint.requestBluetoothPermission(); } catch (e) {}
+  btPrintStatus("⏳ بستنى تكبس «سماح»…");
+  const t0 = Date.now();
+  let shown = false;
+  const timer = setInterval(() => {
+    let ok = false;
+    try { ok = window.AndroidPrint.hasBluetoothPermission(); } catch (e) {}
+    if (ok) {
+      clearInterval(timer);
+      btPrintStatus("✅ تمام، انعطى الإذن");
+      const b = document.querySelector('#print-root button[onclick^="printViaNativeBridge"]');
+      printViaNativeBridge(b);
+      return;
+    }
+    // رسالة أندرويد بتسكّر خلال ثواني؛ إذا ضل ما في إذن، يعني رفض أو أندرويد ما سأل.
+    // منضل نستنى دقيقة كمان، فلو سمح من الإعدادات بنطبع لحالنا.
+    const waited = Date.now() - t0;
+    if (!shown && ((waited > 6000 && (!document.hasFocus || document.hasFocus())) || waited > 15000)) { shown = true; btShowNativePermissionDenied(); }
+    if (Date.now() - t0 > 90000 || !document.getElementById("bt-print-status")) clearInterval(timer);
+  }, 500);
+}
+function btShowNativePermissionDenied() {
+  const st = document.getElementById("bt-print-status");
+  if (!st) return;
+  const canOpen = !!(window.AndroidPrint && window.AndroidPrint.openAppSettings);
+  st.innerHTML = `<div style="background:#fdecea;border:1px solid #c0392b;border-radius:10px;padding:10px;font-weight:700;line-height:1.7;">
+    ما انعطى إذن البلوتوث، فما بقدر أطبع.<br>${canOpen ? "اكبس الزر، وبالإعدادات افتح" : "افتح إعدادات الجوال ← التطبيقات ← دفتر ←"} <b>الأذونات ← الأجهزة القريبة ← سماح</b>، وبعدين ارجع واكبس طباعة.
+    ${canOpen ? `<button class="btn btn-gold btn-block" style="margin-top:8px;" onclick="window.AndroidPrint.openAppSettings()">افتح إعدادات التطبيق</button>` : ""}</div>`;
+}
 async function printViaNativeBridge(btn) {
   if (!isAndroidPrintBridge()) { btPrintStatus("❌ الطباعة المباشرة متاحة داخل التطبيق فقط."); return; }
-  // صلاحية البلوتوث بنطلبها بس وقت الطباعة
+  // صلاحية البلوتوث بنطلبها بس وقت الطباعة، ومع شرح واضح قبلها
   try {
     if (window.AndroidPrint.hasBluetoothPermission && !window.AndroidPrint.hasBluetoothPermission()) {
-      window.AndroidPrint.requestBluetoothPermission();
-      btPrintStatus("📶 اسمح للتطبيق يستخدم البلوتوث، وبعدين اكبس طباعة مرة ثانية.");
+      btAskNativePermission(btn);
       return;
     }
   } catch (e) {}
@@ -7177,10 +7216,10 @@ async function printViaNativeBridge(btn) {
       if (!address) { btPrintStatus("ما تم اختيار طابعة."); return; }
     }
     btPrintStatus("جاري تجهيز الفاتورة…");
-    const canvas = await capturePrintRootCanvas();
-    const tsplBytes = canvasToTsplBytes(canvas);
+    const tsplBytes = await btPreparedBytes();
     const b64 = bytesToBase64(tsplBytes);
     btPrintStatus("جاري الطباعة على " + (localStorage.getItem("btPrinterName") || address) + " …");
+    await new Promise((r) => setTimeout(r, 30)); // خلّي الرسالة تبين قبل ما تبلش الطباعة
     const result = window.AndroidPrint.printBluetoothRaw(address, b64);
     if (result === "OK") btPrintStatus("✅ تم إرسال الفاتورة للطابعة");
     else btPrintStatus("❌ فشلت الطباعة: " + result + " — جرب 'تغيير الطابعة المحفوظة'.");
@@ -7258,7 +7297,49 @@ function canvasToEscPosRaster(canvas) {
   return new Uint8Array(out);
 }
 var _btDevice = null, _btChar = null;
+// تجهيز مسبق: صورة الفاتورة (TSPL) بتنحسب وإنت بتشوف المعاينة، والاتصال بالطابعة المحفوظة بيبلش بالخلفية بدون ما يسأل.
+// لو صار أي إشي غلط هون، الطباعة بتشتغل عادي زي قبل (بتجهّز وبتتصل لما تكبس).
+var _btPrep = null, _btWarmConn = null;
+function btWarmUp() {
+  const target = document.getElementById("print-capture");
+  if (!target) return;
+  const imgs = Array.from(target.querySelectorAll("img"));
+  if (imgs.every((im) => im.complete)) {
+    const prep = { el: target, html: target.innerHTML, promise: null };
+    prep.promise = capturePrintRootCanvas().then((c) => canvasToTsplBytes(c));
+    prep.promise.catch(() => {});
+    _btPrep = prep;
+  }
+  if (isAndroidPrintBridge() || !navigator.bluetooth) return; // التطبيق المنزّل: بيتصل لحاله وقت الطباعة
+  if (_btDevice && _btChar && _btDevice.gatt && _btDevice.gatt.connected) return;
+  if (_btWarmConn || window._btSkipRemembered || !navigator.bluetooth.getDevices) return;
+  let savedName = "";
+  try { savedName = localStorage.getItem("btWebPrinterName") || ""; } catch (e) {}
+  if (!savedName) return;
+  const warm = (async () => {
+    try {
+      const ds = await navigator.bluetooth.getDevices();
+      const device = ds.find((d) => d.name === savedName);
+      if (!device) return;
+      const server = await device.gatt.connect();
+      const ch = await findWritableCharacteristic(server);
+      if (ch) { _btDevice = device; _btChar = ch; }
+    } catch (e) {}
+  })();
+  _btWarmConn = warm;
+  warm.then(() => { if (_btWarmConn === warm) _btWarmConn = null; });
+}
+async function btPreparedBytes() {
+  const target = document.getElementById("print-capture");
+  const prep = _btPrep; _btPrep = null;
+  if (prep && target && prep.el === target && prep.html === target.innerHTML) {
+    try { return await prep.promise; } catch (e) {}
+  }
+  const canvas = await capturePrintRootCanvas();
+  return canvasToTsplBytes(canvas);
+}
 async function btGetCharacteristic(forcePick) {
+  if (!forcePick && _btWarmConn) { try { await _btWarmConn; } catch (e) {} }
   if (!forcePick && _btDevice && _btChar && _btDevice.gatt && _btDevice.gatt.connected) return _btChar;
   let device = !forcePick && _btDevice;
   let remembered = false;
@@ -7286,6 +7367,7 @@ async function printViaBluetooth(btn, forcePick) {
   }
   try {
     if (btn) btn.disabled = true;
+    const tStart = Date.now();
     const ch = await btGetCharacteristic(forcePick);
     btPrintStatus("جاري تجهيز الفاتورة…");
     // نفس لغة الطابعة اللي بتشتغل بتطبيق دفتر (TSPL)، ولو اخترت الوضع الثاني: ESC/POS
@@ -7297,11 +7379,11 @@ async function printViaBluetooth(btn, forcePick) {
       bytes = new Uint8Array(2 + img.length + 6);
       bytes.set([0x1b, 0x40], 0); bytes.set(img, 2); bytes.set([0x1b, 0x64, 0x04, 0x1d, 0x56, 0x01], 2 + img.length);
     } else {
-      const canvas = await capturePrintRootCanvas();
-      bytes = canvasToTsplBytes(canvas);
+      bytes = await btPreparedBytes();
     }
-    await btWriteFast(ch, bytes);
-    btPrintStatus("✅ انبعتت للطابعة (" + (_btDevice && _btDevice.name || "?") + " · " + String(ch.uuid).slice(0, 8) + " · " + (mode === "escpos" ? "الوضع الثاني" : "الوضع الأول") + " · " + Math.round(bytes.length / 1024) + "KB).");
+    const w = await btWriteFast(ch, bytes);
+    const secs = ((Date.now() - tStart) / 1000).toFixed(1);
+    btPrintStatus("✅ انبعتت للطابعة خلال " + secs + " ثانية (" + (_btDevice && _btDevice.name || "?") + " · " + String(ch.uuid).slice(0, 8) + " · " + Math.round(bytes.length / 1024) + "KB · " + ((w && w.size) || "?") + ").");
   } catch (e) {
     _btDevice = null; _btChar = null;
     const m = String((e && e.message) || e);
@@ -7359,26 +7441,79 @@ function btToggleMode() {
   try { localStorage.setItem("btWebMode", next); } catch (e) {}
   btPrintStatus("الوضع هلأ: " + (next === "tspl" ? "الأول (TSPL)" : "الثاني (ESC/POS)") + " — اكبس اطبع مرة ثانية.");
 }
-// الكتابة للطابعة: مع "استلام" لكل قطعة (الطابعة بتأكد إنها استلمت قبل ما نبعت اللي بعدها)
-// — بدون هيك الطابعات الرخيصة بيمتلي عندها المخزن وبتضيع البيانات بصمت وما بتطبع
+// الكتابة للطابعة: كل قطعة "مع استلام" (الطابعة بتأكد إنها استلمت قبل ما نبعت اللي بعدها)
+// — بدون هيك الطابعات الرخيصة بيمتلي عندها المخزن وبتضيع البيانات بصمت وما بتطبع.
+// السرعة: بأول كل طباعة بنجرب كم حجم قطعة (3-4 قطع لكل حجم) ومنكمّل الباقي بالأسرع.
+// ما منحفظ حجم صغير للأبد (القديم كان يصغّر لـ 20 بايت بعد أي غلطة ويضل هيك) —
+// كل طباعة بترجع تجرب من جديد.
 async function btWriteFast(ch, bytes) {
-  const canResp = !!ch.properties.write;
-  // قطع أكبر = طباعة أسرع. إذا الطابعة ما تحملت، بنصغّر بالتدريج ومنحفظ أحسن حجم زبط
-  let size = canResp ? (parseInt(localStorage.getItem("btChunk2")) || 240) : 20;
-  let i = 0, n = 0;
   const total = bytes.length;
+  const t0 = Date.now();
+  let i = 0, n = 0;
+  const progress = () => { if (n % 10 === 0) btPrintStatus("جاري الطباعة… " + Math.round((i / total) * 100) + "%"); };
+  if (ch.properties.write && ch.properties.writeWithoutResponse && localStorage.getItem("btSafeSend") !== "1") {
+    // الأسرع (مجربة على XP-P322B): قطع 20 بايت بدون استلام، وكل 10 قطع وحدة مع استلام
+    // عشان الطابعة تلحق وما يضيع إشي. 20 بايت بتمشي مع أي بلوتوث.
+    const SIZE = 20, SYNC = 10;
+    while (i < total) {
+      const chunk = bytes.slice(i, i + SIZE);
+      if ((n + 1) % SYNC === 0 || i + SIZE >= total) await ch.writeValueWithResponse(chunk);
+      else await ch.writeValueWithoutResponse(chunk);
+      i += chunk.length; n++;
+      if (n % 20 === 0) btPrintStatus("جاري الطباعة… " + Math.round((i / total) * 100) + "%");
+    }
+    return { ms: Date.now() - t0, size: "20/10" };
+  }
+  if (!ch.properties.write) {
+    // قناة بدون استلام: قطع صغيرة مع استراحة (نفس الطريقة القديمة)
+    while (i < total) {
+      const chunk = bytes.slice(i, i + 20);
+      await ch.writeValueWithoutResponse(chunk);
+      await new Promise((r) => setTimeout(r, 25));
+      i += chunk.length; n++; progress();
+    }
+    return { ms: Date.now() - t0, size: 20 };
+  }
+  const PROBE = [244, 512, 180];          // الأحجام اللي بنقارن بيناتها
+  const FALLBACK = [120, 60, 20];         // لو ولا واحد منهم زبط
+  const PROBE_WRITES = 4;                 // قطع لكل حجم (الأولى ما بتنحسب)
+  const dead = new Set();
+  const speed = {};
+  let pi = 0, probeCount = 0, probing = true;
+  let size = PROBE[0];
   while (i < total) {
     const chunk = bytes.slice(i, i + size);
+    const ts = performance.now();
     try {
-      if (canResp) await ch.writeValueWithResponse(chunk);
-      else { await ch.writeValueWithoutResponse(chunk); await new Promise((r) => setTimeout(r, 25)); }
+      await ch.writeValueWithResponse(chunk);
     } catch (e) {
-      if (size > 20) { size = Math.max(20, Math.floor(size / 2)); try { localStorage.setItem("btChunk2", String(size)); } catch (x) {} continue; }
-      throw e;
+      // هالحجم ما زبط مع هالطابعة (لهالطباعة بس): أي حجم أكبر منه كمان بنتركه
+      for (const s of PROBE.concat(FALLBACK)) if (s >= size) dead.add(s);
+      const smaller = PROBE.concat(FALLBACK).filter((s) => !dead.has(s)).sort((a, b) => b - a)[0];
+      if (!smaller) throw e;
+      size = smaller; probeCount = 0;
+      if (probing && !PROBE.includes(size)) probing = false;
+      continue;
     }
-    i += chunk.length; n++;
-    if (n % 10 === 0) btPrintStatus("جاري الطباعة… " + Math.round((i / total) * 100) + "%");
+    const dt = performance.now() - ts;
+    i += chunk.length; n++; progress();
+    if (!probing) continue;
+    const s = speed[size] || (speed[size] = { b: 0, ms: 0 });
+    if (probeCount > 0) { s.b += chunk.length; s.ms += dt; }
+    probeCount++;
+    if (probeCount >= PROBE_WRITES) {
+      probeCount = 0;
+      const rest = PROBE.filter((x) => !dead.has(x) && !speed[x]);
+      if (rest.length) { size = rest[0]; }
+      else {
+        probing = false;
+        let best = size, bestRate = -1;
+        for (const k of PROBE) { const v = speed[k]; if (v && !dead.has(k) && v.ms > 0 && v.b / v.ms > bestRate) { bestRate = v.b / v.ms; best = k; } }
+        size = best;
+      }
+    }
   }
+  return { ms: Date.now() - t0, size };
 }
 function printInvoice(p, kind) {
   const settings = currentSettings();
