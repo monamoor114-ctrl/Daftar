@@ -14,6 +14,7 @@ button{width:100%;padding:14px;font-size:16px;font-weight:700;border:0;border-ra
 <div style="font-size:13px;text-align:center;margin-bottom:6px">هاي الصفحة للتجربة بس، ما بتلمس بيانات دفتر.<br>اكبس الزرين وحدة وحدة، وصوّر النتيجة اللي تحت وابعتها.</div>
 <button class="old" onclick="runTest('old', this)">1) اطبع بالطريقة الحالية</button>
 <button class="new" onclick="runTest('new', this)">2) اطبع بالطريقة الجديدة</button>
+<button class="new" style="background:#2e5e3a;color:#fff" onclick="runTest('fast', this)">3) اطبع بالطريقة الأسرع (تجربة)</button>
 <div id="bt-print-status"></div>
 <div id="log"></div>
 <div style="background:#fff;border-radius:10px;padding:8px;margin-top:12px">
@@ -206,6 +207,22 @@ async function newWrite(ch, bytes) {
   return { ms: Date.now() - t0, size };
 }
 
+// طريقة 3 (تجريبية): قطع 20 بايت "بدون استلام" (أسرع بكثير)، وكل 10 قطع وحدة "مع استلام"
+// عشان نتأكد إنه الطابعة لاحقة وما في إشي ضايع بالطريق
+async function hybridWrite(ch, bytes) {
+  const t0 = Date.now();
+  if (!ch.properties.writeWithoutResponse || !ch.properties.write) return newWrite(ch, bytes);
+  const total = bytes.length, SIZE = 20, SYNC = 10;
+  let i = 0, n = 0;
+  while (i < total) {
+    const chunk = bytes.slice(i, i + SIZE);
+    if ((n + 1) % SYNC === 0 || i + SIZE >= total) await ch.writeValueWithResponse(chunk);
+    else await ch.writeValueWithoutResponse(chunk);
+    i += chunk.length; n++;
+    if (n % 20 === 0) btPrintStatus("جاري الطباعة… " + Math.round((i / total) * 100) + "%");
+  }
+  return { ms: Date.now() - t0, size: "20/" + SYNC };
+}
 var _dev = null, _ch = null;
 function logLine(t) { const el = document.getElementById("log"); el.textContent += t + "\n"; }
 async function getChar() {
@@ -233,10 +250,10 @@ async function runTest(kind, btn) {
     const canvas = await capturePrintRootCanvas();
     const bytes = canvasToTsplBytes(canvas);
     const prepMs = Date.now() - t1;
-    const w = kind === "old" ? await oldWrite(c.ch, bytes) : await newWrite(c.ch, bytes);
+    const w = kind === "old" ? await oldWrite(c.ch, bytes) : kind === "fast" ? await hybridWrite(c.ch, bytes) : await newWrite(c.ch, bytes);
     const sec = (ms) => (ms / 1000).toFixed(1);
     btPrintStatus("✅ انبعتت");
-    logLine((kind === "old" ? "الحالية" : "الجديدة") + ": اتصال " + (c.again ? "موصول" : sec(c.ms)) + " · تجهيز " + sec(prepMs) + " · إرسال " + sec(w.ms) + " ث · " + Math.round(bytes.length / 1024) + "KB · قطعة " + w.size + " · محفوظ " + (localStorage.getItem("btChunk2") || "-") + " · " + String(c.ch.uuid).slice(0, 8) + (c.ch.properties.write ? "R" : "") + (c.ch.properties.writeWithoutResponse ? "N" : ""));
+    logLine((kind === "old" ? "الحالية" : kind === "fast" ? "الأسرع" : "الجديدة") + ": اتصال " + (c.again ? "موصول" : sec(c.ms)) + " · تجهيز " + sec(prepMs) + " · إرسال " + sec(w.ms) + " ث · " + Math.round(bytes.length / 1024) + "KB · قطعة " + w.size + " · محفوظ " + (localStorage.getItem("btChunk2") || "-") + " · " + String(c.ch.uuid).slice(0, 8) + (c.ch.properties.write ? "R" : "") + (c.ch.properties.writeWithoutResponse ? "N" : ""));
   } catch (e) {
     _dev = null; _ch = null;
     btPrintStatus("❌ " + ((e && e.message) || e));
