@@ -136,7 +136,7 @@
 const REP_MODE = (() => { try { return localStorage.getItem("daftar__repMode") || ""; } catch (e) { return ""; } })();
 const LS_PREFIX = REP_MODE ? "daftarrep_" : "daftar_";
 // رقم النسخة — لازم يطابق محتوى ملف version.txt. لما يختلفوا، البرنامج بيحدّث حاله تلقائيًا.
-const APP_BUILD = "2026-12-23-1";
+const APP_BUILD = "2026-12-23-2";
 /* ===================== اللغة: عربي / English ===================== */
 // الترجمة بتصير على الشاشة بعد الرسم: كل نص عربي معروف بيتبدّل بالإنجليزي (أسماء الزبائن والأصناف بتضل زي ما هي)
 let LANG = (() => {
@@ -7367,7 +7367,6 @@ async function printViaBluetooth(btn, forcePick) {
   }
   try {
     if (btn) btn.disabled = true;
-    const tStart = Date.now();
     const ch = await btGetCharacteristic(forcePick);
     btPrintStatus("جاري تجهيز الفاتورة…");
     // نفس لغة الطابعة اللي بتشتغل بتطبيق دفتر (TSPL)، ولو اخترت الوضع الثاني: ESC/POS
@@ -7381,9 +7380,8 @@ async function printViaBluetooth(btn, forcePick) {
     } else {
       bytes = await btPreparedBytes();
     }
-    const w = await btWriteFast(ch, bytes);
-    const secs = ((Date.now() - tStart) / 1000).toFixed(1);
-    btPrintStatus("✅ انبعتت للطابعة خلال " + secs + " ثانية (" + (_btDevice && _btDevice.name || "?") + " · " + String(ch.uuid).slice(0, 8) + " · " + Math.round(bytes.length / 1024) + "KB · " + ((w && w.size) || "?") + ").");
+    await btWriteFast(ch, bytes);
+    btPrintStatus("✅ انبعتت للطابعة");
   } catch (e) {
     _btDevice = null; _btChar = null;
     const m = String((e && e.message) || e);
