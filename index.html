@@ -7159,13 +7159,51 @@ function pickNativePrinter() {
   localStorage.setItem("btPrinterName", devices[idx].name || "");
   return devices[idx].address;
 }
+// شرح إذن البلوتوث بالتطبيق المنزّل: قبل رسالة أندرويد منقول شو يكبس، ولما يسمح بنكمّل الطباعة لحالها.
+// لو رفض (أو أندرويد ما عاد يسأل)، منعرض زر بيفتح إعدادات التطبيق مباشرة.
+function btAskNativePermission(btn) {
+  const st = document.getElementById("bt-print-status");
+  if (!st) return;
+  st.innerHTML = `<div style="background:#fff7e0;border:1px solid #c9a227;border-radius:10px;padding:10px;font-weight:700;line-height:1.7;">
+    عشان دفتر يطبع على الطابعة، الجوال رح يسألك عن إذن <b>«الأجهزة القريبة»</b> (البلوتوث).<br>بالرسالة اللي رح تطلع اكبس <b>«سماح»</b>.
+    <button class="btn btn-gold btn-block" style="margin-top:8px;" onclick="btRequestNativePermission()">تمام، كمّل</button></div>`;
+}
+function btRequestNativePermission() {
+  try { window.AndroidPrint.requestBluetoothPermission(); } catch (e) {}
+  btPrintStatus("⏳ بستنى تكبس «سماح»…");
+  const t0 = Date.now();
+  let shown = false;
+  const timer = setInterval(() => {
+    let ok = false;
+    try { ok = window.AndroidPrint.hasBluetoothPermission(); } catch (e) {}
+    if (ok) {
+      clearInterval(timer);
+      btPrintStatus("✅ تمام، انعطى الإذن");
+      const b = document.querySelector('#print-root button[onclick^="printViaNativeBridge"]');
+      printViaNativeBridge(b);
+      return;
+    }
+    // رسالة أندرويد بتسكّر خلال ثواني؛ إذا ضل ما في إذن، يعني رفض أو أندرويد ما سأل.
+    // منضل نستنى دقيقة كمان، فلو سمح من الإعدادات بنطبع لحالنا.
+    const waited = Date.now() - t0;
+    if (!shown && ((waited > 6000 && (!document.hasFocus || document.hasFocus())) || waited > 15000)) { shown = true; btShowNativePermissionDenied(); }
+    if (Date.now() - t0 > 90000 || !document.getElementById("bt-print-status")) clearInterval(timer);
+  }, 500);
+}
+function btShowNativePermissionDenied() {
+  const st = document.getElementById("bt-print-status");
+  if (!st) return;
+  const canOpen = !!(window.AndroidPrint && window.AndroidPrint.openAppSettings);
+  st.innerHTML = `<div style="background:#fdecea;border:1px solid #c0392b;border-radius:10px;padding:10px;font-weight:700;line-height:1.7;">
+    ما انعطى إذن البلوتوث، فما بقدر أطبع.<br>${canOpen ? "اكبس الزر، وبالإعدادات افتح" : "افتح إعدادات الجوال ← التطبيقات ← دفتر ←"} <b>الأذونات ← الأجهزة القريبة ← سماح</b>، وبعدين ارجع واكبس طباعة.
+    ${canOpen ? `<button class="btn btn-gold btn-block" style="margin-top:8px;" onclick="window.AndroidPrint.openAppSettings()">افتح إعدادات التطبيق</button>` : ""}</div>`;
+}
 async function printViaNativeBridge(btn) {
   if (!isAndroidPrintBridge()) { btPrintStatus("❌ الطباعة المباشرة متاحة داخل التطبيق فقط."); return; }
-  // صلاحية البلوتوث بنطلبها بس وقت الطباعة
+  // صلاحية البلوتوث بنطلبها بس وقت الطباعة، ومع شرح واضح قبلها
   try {
     if (window.AndroidPrint.hasBluetoothPermission && !window.AndroidPrint.hasBluetoothPermission()) {
-      window.AndroidPrint.requestBluetoothPermission();
-      btPrintStatus("📶 اسمح للتطبيق يستخدم البلوتوث، وبعدين اكبس طباعة مرة ثانية.");
+      btAskNativePermission(btn);
       return;
     }
   } catch (e) {}
