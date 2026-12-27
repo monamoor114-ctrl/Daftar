@@ -136,7 +136,7 @@
 const REP_MODE = (() => { try { return localStorage.getItem("daftar__repMode") || ""; } catch (e) { return ""; } })();
 const LS_PREFIX = REP_MODE ? "daftarrep_" : "daftar_";
 // رقم النسخة — لازم يطابق محتوى ملف version.txt. لما يختلفوا، البرنامج بيحدّث حاله تلقائيًا.
-const APP_BUILD = "2026-12-23-2";
+const APP_BUILD = "2026-12-27-1";
 /* ===================== اللغة: عربي / English ===================== */
 // الترجمة بتصير على الشاشة بعد الرسم: كل نص عربي معروف بيتبدّل بالإنجليزي (أسماء الزبائن والأصناف بتضل زي ما هي)
 let LANG = (() => {
@@ -3265,59 +3265,77 @@ function repOpenPurchase() {
 function repOpenReturn() {
   const rep = currentRep(); if (!rep) return;
   if (!repPermissions(rep).sale) { flash("صلاحية البيع موقوفة حاليًا"); return; }
-  state._rrCustId = ""; state._rrPid = null; state._rrCart = []; state._rrRefund = "account";
+  state._rrCustId = ""; state._rrPq = ""; state._rrQ = ""; state._rrCart = []; state._rrRefund = "account";
   state.modal = { type: "repReturn" }; render();
 }
-function repResolveReturnField(fieldId) {
-  const el = document.getElementById(fieldId); const rep = currentRep(); if (!el || !rep) return;
-  if (fieldId === "rr-customer") {
-    const c = repCollectCustomers(rep).find((o) => normName(o.name) === normName(el.value));
-    const id = c ? c.id : ""; if (state._rrCustId === id) return; state._rrCustId = id; render(); return;
-  }
-  const p = scoped("products").find((x) => normName(x.name) === normName(el.value));
-  const id = p ? p.id : null; if (state._rrPid === id) return; state._rrPid = id; render();
-  if (p) setTimeout(() => { const q = document.getElementById("rr-qty"); if (q) q.focus(); }, 80);
+/* مرتجع المندوب (نسخة 2026-12-27-1): نفس شاشة الإدارة — الزبون بيتختار من قائمة وبيطلع بمربع أخضر «✕ تغيير»،
+   الصنف بينضاف بكبسة وحدة وبتعدّل الكمية (والسعر إذا مسموحله) بالكرت، وزرين «خصم من حسابه» / «رجّعتله كاش». */
+function repRrDefaultPrice(p) {
+  const last = state._rrCustId ? scoped("sales").filter((x) => !x.isReturn && x.customerId === state._rrCustId).sort((a, b) => String(b.ts).localeCompare(String(a.ts)))
+    .map((x) => (x.items || []).find((i) => i.productId === p.id && i.qty > 0)).find(Boolean) : null;
+  return last ? Number(last.price) || 0 : Number(p.price) || 0;
 }
-function repReturnAddItem() {
-  const rep = currentRep(); const p = scoped("products").find((x) => x.id === state._rrPid);
-  const qty = parseFloat((document.getElementById("rr-qty") || {}).value) || 0;
-  if (!p || qty <= 0) { flash("اختار الصنف وحط الكمية"); return; }
-  let price = Number(p.price) || 0;
-  const pe = document.getElementById("rr-price");
-  if (pe && repPermissions(rep).changePrice) price = parseFloat(pe.value) || price;
-  const ex = state._rrCart.find((c) => c.productId === p.id && c.price === price);
-  if (ex) ex.qty += qty; else state._rrCart.push({ productId: p.id, name: p.name, price, qty });
-  state._rrPid = null; SUGGEST_TYPED["rr-product"] = ""; render();
-  setTimeout(() => { const f = document.getElementById("rr-product"); if (f) f.focus(); }, 80);
+function repRrPickCustomer(id) {
+  state._rrCustId = id; state._rrPq = "";
+  if (!repPermissions(currentRep()).changePrice) (state._rrCart || []).forEach((it) => { const p = scoped("products").find((x) => x.id === it.productId); if (p) it.price = repRrDefaultPrice(p); });
+  render();
 }
+function repRrAddProduct(pid) {
+  const p = scoped("products").find((x) => x.id === pid); if (!p) return;
+  state._rrCart = state._rrCart || [];
+  const ex = state._rrCart.find((i) => i.productId === pid);
+  if (ex) ex.qty = (parseFloat(ex.qty) || 0) + 1;
+  else state._rrCart.push({ productId: p.id, name: p.name, qty: 1, price: repRrDefaultPrice(p) });
+  state._rrQ = "";
+  render();
+}
+function repRrSet(i, f, v) {
+  const it = (state._rrCart || [])[i]; if (!it) return; it[f] = v;
+  const t = document.getElementById("rr-total"); if (t) t.textContent = fmt(repRrTotal());
+  const lt = document.getElementById("rr-lt-" + i); if (lt) lt.textContent = fmt((parseFloat(it.qty) || 0) * (parseFloat(it.price) || 0));
+}
+function repRrTotal() { return (state._rrCart || []).reduce((a, i) => a + (parseFloat(i.qty) || 0) * (parseFloat(i.price) || 0), 0); }
 function repReturnModalHtml() {
   const rep = currentRep(); if (!rep) return "";
-  const settings = currentSettings();
+  const cur = esc(currentSettings().currency);
   const custs = repCollectCustomers(rep);
-  const sel = scoped("products").find((x) => x.id === state._rrPid);
   const cart = state._rrCart || [];
-  const total = cart.reduce((a, c) => a + c.qty * c.price, 0);
   const canPrice = repPermissions(rep).changePrice;
   const noAcc = !state._rrCustId;
   const refund = noAcc ? "cash" : (state._rrRefund || "account");
   const backTo = rep.warehouseId === "__main__" ? "للمحل" : "لسيارتك";
+  const q = String(state._rrQ || "").trim();
+  const matches = q ? scoped("products").filter((p) => normName(p.name).includes(normName(q)) || productMatchesCode(p, q)).slice(0, 8) : [];
+  const custHtml = (() => {
+    const lbl = "الزبون اللي رجّع البضاعة";
+    const sel = state._rrCustId ? custs.find((c) => c.id === state._rrCustId) : null;
+    if (sel) return `<div class="field"><span class="lbl">${lbl}</span><div class="flex-between" style="padding:10px 12px;border:1.5px solid var(--green);border-radius:10px;background:var(--greenLight);"><strong>${esc(sel.name)}</strong><button class="icon-btn" style="color:var(--stamp);" onclick="state._rrCustId='';state._rrPq='';render();setTimeout(()=>{const e=document.getElementById('rr-pq');if(e)e.focus();},50);">✕ تغيير</button></div></div>`;
+    const pq = String(state._rrPq || "").trim();
+    const hits = pq ? custs.filter((c) => normName(c.name).includes(normName(pq)) || String(c.phone || "").includes(pq)).slice(0, 8) : [];
+    return `<div class="field"><span class="lbl">${lbl}</span>
+      <input id="rr-pq" value="${esc(state._rrPq || "")}" placeholder="🔍 دوّر على الزبون بالاسم أو الرقم..." autocomplete="off" oninput="state._rrPq=this.value;clearTimeout(window._rrPT);window._rrPT=setTimeout(()=>{render();const e=document.getElementById('rr-pq');if(e){e.focus();const v=e.value;e.setSelectionRange(v.length,v.length);}},250);" />
+      ${hits.length ? `<div class="card" style="padding:4px 8px;margin-top:6px;">${hits.map((c) => `<div class="list-row" style="cursor:pointer;" onclick="repRrPickCustomer('${c.id}')"><div class="flex1">${esc(c.name)}</div><span style="color:var(--green);">←</span></div>`).join("")}</div>` : pq ? `<div class="row-sub" style="margin-top:6px;">ما في زبون بهالاسم</div>` : ""}
+      <div class="row-sub" style="margin-top:6px;margin-bottom:10px;">إذا ما اخترت زبون، بينسجل «نقدي» وبيطلع المبلغ من الكاش اللي معك</div>
+    </div>`;
+  })();
   return `<div class="modal-title-row"><h3 style="color:var(--stamp);">↩️ مرتجع مبيعات</h3><button class="close-x" onclick="closeModal()">✕</button></div>
-    <div class="field"><span class="lbl">الزبون اللي رجّع البضاعة</span>
-    ${suggestFieldHtml("rr-customer", custs, state._rrCustId, "", "🔍 دوّر على الزبون بالاسم...", "repResolveReturnField")}
-    <div class="row-sub" style="margin-top:6px;">إذا ما اخترت زبون، بينسجل «نقدي» وبيطلع المبلغ من الكاش اللي معك</div></div>
-    ${suggestFieldHtml("rr-product", scoped("products"), state._rrPid, "🔍 الصنف المرتجع — اكتب اسمه", "اكتب أول حرفين من اسم الصنف...", "repResolveReturnField")}
-    ${sel ? `<div class="card" style="padding:10px 12px;margin-bottom:8px;background:var(--goldLight);border:none;">
-      <strong style="font-size:13.5px;">${esc(sel.name)}</strong>
-      <div class="row-flex" style="margin-top:8px;gap:8px;">
-        <input id="rr-qty" type="text" inputmode="decimal" class="mono flex1" placeholder="الكمية" style="font-size:16px;" onkeydown="if(event.key==='Enter'){event.preventDefault();repReturnAddItem();}" />
-        ${canPrice ? `<input id="rr-price" type="text" inputmode="decimal" class="mono flex1" value="${Number(sel.price) || 0}" placeholder="السعر" />` : `<span class="mono row-sub" style="align-self:center;">× ${fmt(Number(sel.price) || 0)}</span>`}
-        <button class="btn btn-green" style="padding:10px 14px;" onclick="repReturnAddItem()">＋</button>
-      </div></div>` : ""}
-    ${cart.length ? `<div class="card" style="margin:8px 0;">${cart.map((c, i) => `<div class="list-row"><span class="flex1 name2">${esc(c.name)}</span><span class="mono">${fmt(c.qty)} × ${fmt(c.price)}</span><button class="icon-btn" onclick="state._rrCart.splice(${i},1);render();">🗑️</button></div>`).join("")}
-      </div>` : `<div class="row-sub" style="margin:6px 0 10px;text-align:center;">ضيف الأصناف اللي رجعت</div>`}
-    <div class="flex-between" style="margin:10px 0;padding:10px 12px;background:var(--stampLight);border-radius:10px;"><strong>مجموع المرتجع</strong><strong class="mono" style="font-size:17px;color:var(--stamp);">${fmt(total)} ${esc(settings.currency)}</strong></div>
+    ${custHtml}
+    <div class="row-flex" style="gap:6px;margin-bottom:8px;">
+      <input id="rr-q" class="flex1" value="${esc(state._rrQ || "")}" placeholder="🔍 اكتب اسم الصنف أو الباركود..." autocomplete="off" oninput="state._rrQ=this.value;clearTimeout(window._rrQT);window._rrQT=setTimeout(()=>{render();const e=document.getElementById('rr-q');if(e){e.focus();const v=e.value;e.setSelectionRange(v.length,v.length);}},250);" />
+      <button class="btn btn-ghost" style="background:var(--greenLight);color:var(--green);" onclick="openScanModal('repReturn')">📷</button>
+    </div>
+    ${matches.length ? `<div class="card" style="padding:4px 8px;margin-bottom:10px;">${matches.map((p) => `<div class="list-row" style="cursor:pointer;" onclick="repRrAddProduct('${p.id}')"><div class="flex1">${esc(p.name)}</div><span class="mono row-sub">${fmt(Number(p.price) || 0)}</span><span style="color:var(--green);font-weight:700;">＋</span></div>`).join("")}</div>` : q ? `<div class="row-sub" style="margin-bottom:10px;">ما في صنف بهالاسم</div>` : ""}
+    ${cart.length ? cart.map((it, i) => `<div class="card" style="padding:8px 10px;margin-bottom:6px;border-color:var(--stamp);">
+        <div class="flex-between" style="margin-bottom:6px;"><strong style="font-size:13.5px;">${esc(it.name)}</strong><button class="icon-btn" style="color:var(--stamp);" onclick="state._rrCart.splice(${i},1);render();">🗑</button></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+          <label class="field" style="margin:0;"><span class="lbl">الكمية</span><input id="rr-qty-${i}" class="mono" inputmode="decimal" value="${esc(it.qty)}" oninput="repRrSet(${i},'qty',this.value)" /></label>
+          ${canPrice ? `<label class="field" style="margin:0;"><span class="lbl">السعر</span><input id="rr-price-${i}" class="mono" inputmode="decimal" value="${esc(it.price)}" oninput="repRrSet(${i},'price',this.value)" /></label>`
+            : `<div><span class="lbl">السعر</span><div class="mono" style="padding:9px 4px;">${fmt(parseFloat(it.price) || 0)}</div></div>`}
+          <div><span class="lbl">المجموع</span><div id="rr-lt-${i}" class="mono" style="padding:9px 4px;font-weight:700;">${fmt((parseFloat(it.qty) || 0) * (parseFloat(it.price) || 0))}</div></div>
+        </div></div>`).join("") : `<div class="row-sub" style="margin:6px 0 12px;text-align:center;">ضيف الأصناف اللي رجعت</div>`}
+    <div class="flex-between" style="margin:10px 0;padding:10px 12px;background:var(--stampLight);border-radius:10px;"><strong>مجموع المرتجع</strong><strong class="mono" style="font-size:17px;color:var(--stamp);"><span id="rr-total">${fmt(repRrTotal())}</span> ${cur}</strong></div>
     <div class="row-flex" style="gap:6px;margin-bottom:10px;">
-      ${noAcc ? `<div class="row-sub" style="flex:1;text-align:center;">بدون حساب: المبلغ بيطلع من الكاش اللي معك</div>` : `
+      ${noAcc ? `<div class="row-sub" style="flex:1;text-align:center;">بدون زبون: المبلغ بيطلع من الكاش اللي معك. اختار الزبون فوق لتختار «خصم من حسابه».</div>` : `
       <button class="btn ${refund === "account" ? "btn-green" : "btn-ghost"} flex1" onclick="state._rrRefund='account';render();">خصم من حسابه</button>
       <button class="btn ${refund === "cash" ? "btn-gold" : "btn-ghost"} flex1" onclick="state._rrRefund='cash';render();">رجّعتله كاش</button>`}
     </div>
@@ -3326,7 +3344,7 @@ function repReturnModalHtml() {
 }
 function repSaveReturn() {
   const rep = currentRep(); if (!rep) return;
-  const cart = state._rrCart || [];
+  const cart = (state._rrCart || []).map((c) => ({ ...c, qty: parseFloat(c.qty) || 0, price: parseFloat(c.price) || 0 })).filter((c) => c.qty > 0);
   if (!cart.length) { flash("ضيف الأصناف المرتجعة"); return; }
   const custId = state._rrCustId || null;
   const cash = !custId || state._rrRefund === "cash"; // بدون زبون = نقدي، أو اختار "رجّعتله كاش"
@@ -3341,7 +3359,7 @@ function repSaveReturn() {
   const sale = { id: uid(), ts, customerId: custId, items: cart.map((c) => ({ productId: c.productId, name: c.name, price: c.price, qty: -c.qty })), subtotal: -total, tax: 0, discount: 0, total: -total, paidNow: cash ? -total : 0, payType: cash ? "cash" : "credit", isReturn: true, repId: rep.id, sourceWarehouseId: isMain ? null : rep.warehouseId };
   addScoped("sales", sale);
   state._repLastPrint = { kind: "sale", id: sale.id };
-  state._rrCart = []; state._rrPid = null; state._rrCustId = ""; state._rrRefund = "account";
+  state._rrCart = []; state._rrQ = ""; state._rrPq = ""; state._rrCustId = ""; state._rrRefund = "account";
   flash(cash ? "✅ تم تسجيل المرتجع — المبلغ انخصم من الكاش اللي معك" : "✅ تم تسجيل المرتجع — انخصم من حساب الزبون");
   closeModal();
 }
@@ -5248,6 +5266,14 @@ function handleScanResult(context, code) {
       if (found) { addToPCart(found.id); flash("تمت إضافة: " + found.name); }
       else { openNewItemModal("", code); }
     }
+    return;
+  }
+  if (context === "repReturn") {
+    state.modal = { type: "repReturn" };
+    const p = scoped("products").find((x) => productMatchesCode(x, code));
+    if (p) { repRrAddProduct(p.id); flash("✅ " + p.name); }
+    else flash("⚠️ ما في صنف بهالباركود");
+    render();
     return;
   }
   if (context === "return") {
